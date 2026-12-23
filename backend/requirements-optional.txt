@@ -1,0 +1,6 @@
+# Production extras — install with: pip install -r requirements-optional.txt
+psycopg[binary]>=3.2      # PostgreSQL + TimescaleDB
+redis>=5.0                # shared cache, rate limits and pub/sub
+mlflow>=2.14              # experiment tracking (set MLFLOW_TRACKING_URI)
+prefect>=3.0              # orchestration (see app/pipeline/flows.py)
+sentry-sdk[fastapi]>=2.0  # error tracking (set SENTRY_DSN)

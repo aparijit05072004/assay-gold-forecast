@@ -1,0 +1,252 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------ tokens
+   Every colour, radius, blur and transparency is a CSS variable written by
+   the theme engine (src/lib/themes.ts). Defaults below = the "Smelt" preset. */
+:root {
+  --bg: #17120c;
+  --bg2: #100c08;
+  --surface: 36 28 19;
+  --surface-alpha: 0.72;
+  --ink: #efe4cc;
+  --ink2: #a8997c;
+  --line: 239 228 204;
+  --accent: #d9a441;
+  --accent-rgb: 217 164 65;
+  --accent-ink: #1a1206;
+  --up: #73b89d;
+  --down: #d6694d;
+  --btn-fill: 1;
+  --btn-ink: #1a1206;
+  --btn-border: 0;
+  --blur: 14px;
+  --radius: 10px;
+  --radius-sm: 6px;
+  --engraving: 0.55;
+  --density: 1;
+  --font-display: "Bodoni Moda Variable", Didot, serif;
+  --font-body: "Hanken Grotesk Variable", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg2: var(--bg2);
+  --color-ink: var(--ink);
+  --color-ink2: var(--ink2);
+  --color-accent: var(--accent);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+}
+
+@layer components {
+/* ------------------------------------------------------------------ base */
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.55;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.35s ease, color 0.35s ease;
+}
+::selection { background: rgb(var(--accent-rgb) / 0.35); }
+a { color: inherit; text-decoration: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after {
+  transition: none !important; animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* ------------------------------------------------------------------ type */
+.display {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  letter-spacing: -0.01em;
+  line-height: 1.05;
+}
+.numeral {
+  font-family: var(--font-display);
+  font-variant-numeric: lining-nums tabular-nums;
+  font-optical-sizing: auto;
+  letter-spacing: -0.02em;
+}
+.muted { color: var(--ink2); }
+.up { color: var(--up); }
+.down { color: var(--down); }
+.label { font-size: 12.5px; color: var(--ink2); letter-spacing: 0.01em; }
+h1, h2, h3 { margin: 0; font-weight: 500; }
+.h-page { font-family: var(--font-display); font-size: clamp(2rem, 4vw, 3.1rem); line-height: 1.04; letter-spacing: -0.015em; }
+.h-section { font-family: var(--font-display); font-size: 1.55rem; line-height: 1.15; }
+.lede { color: var(--ink2); max-width: 62ch; font-size: 1.02rem; }
+
+/* ------------------------------------------------------------------ surfaces */
+.panel {
+  background: rgb(var(--surface) / var(--surface-alpha));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.15);
+  backdrop-filter: blur(var(--blur)) saturate(1.15);
+  border: 1px solid rgb(var(--line) / 0.1);
+  border-radius: var(--radius);
+  padding: calc(22px * var(--density));
+}
+.panel-flat { border-radius: var(--radius); border: 1px solid rgb(var(--line) / 0.1); }
+.rule { border: 0; border-top: 1px solid rgb(var(--line) / 0.12); margin: 0; }
+.hairline { border-color: rgb(var(--line) / 0.12); }
+.inset {
+  background: rgb(var(--line) / 0.04);
+  border: 1px solid rgb(var(--line) / 0.08);
+  border-radius: var(--radius-sm);
+}
+
+/* ------------------------------------------------------------------ buttons
+   --btn-fill (0..1) is the user's "button transparency" control. */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: calc(40px * var(--density) + 4px * (1 - var(--density)));
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  font: 500 14px/1 var(--font-body);
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease, transform .12s ease;
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+  white-space: nowrap;
+}
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn-primary {
+  background: rgb(var(--accent-rgb) / var(--btn-fill));
+  color: var(--btn-ink);
+  border-color: rgb(var(--accent-rgb) / calc(0.65 * var(--btn-border)));
+}
+.btn-primary:hover { background: rgb(var(--accent-rgb) / calc(var(--btn-fill) * 0.88 + 0.12)); }
+.btn-quiet {
+  background: rgb(var(--line) / calc(0.07 * (0.4 + var(--btn-fill))));
+  color: var(--ink);
+  border-color: rgb(var(--line) / 0.14);
+}
+.btn-quiet:hover { background: rgb(var(--line) / 0.12); }
+.btn-ghost { background: transparent; color: var(--ink2); }
+.btn-ghost:hover { color: var(--ink); background: rgb(var(--line) / 0.07); }
+.btn-sm { height: 32px; padding: 0 11px; font-size: 13px; }
+.btn-icon { width: 38px; padding: 0; }
+
+/* segmented control */
+.seg {
+  display: inline-flex; padding: 3px; gap: 2px;
+  border-radius: calc(var(--radius-sm) + 3px);
+  background: rgb(var(--line) / 0.06);
+  border: 1px solid rgb(var(--line) / 0.1);
+}
+.seg button {
+  height: 28px; padding: 0 11px; border-radius: var(--radius-sm);
+  font: 500 13px/1 var(--font-body); color: var(--ink2);
+  background: transparent; border: 0; cursor: pointer;
+}
+.seg button[aria-pressed="true"] {
+  background: rgb(var(--accent-rgb) / calc(0.25 + var(--btn-fill) * 0.75));
+  color: var(--btn-ink);
+}
+.seg button:not([aria-pressed="true"]):hover { color: var(--ink); }
+
+/* form fields */
+.field {
+  width: 100%; height: 42px; padding: 0 12px;
+  background: rgb(var(--line) / 0.05);
+  color: var(--ink);
+  border: 1px solid rgb(var(--line) / 0.16);
+  border-radius: var(--radius-sm);
+  font: 15px var(--font-body);
+  font-variant-numeric: tabular-nums;
+}
+.field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.18); }
+select.field { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--ink2) 50%), linear-gradient(135deg, var(--ink2) 50%, transparent 50%); background-position: calc(100% - 16px) 18px, calc(100% - 11px) 18px; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 30px; }
+input[type="range"] { accent-color: var(--accent); width: 100%; }
+
+/* chips */
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 24px; padding: 0 9px; border-radius: 999px;
+  font-size: 12px; color: var(--ink2);
+  background: rgb(var(--line) / 0.07);
+  border: 1px solid rgb(var(--line) / 0.1);
+}
+.chip-accent { color: var(--accent); border-color: rgb(var(--accent-rgb) / 0.35); background: rgb(var(--accent-rgb) / 0.08); }
+.chip-up { color: var(--up); }
+.chip-down { color: var(--down); }
+.dot { width: 7px; height: 7px; border-radius: 99px; background: currentColor; }
+.dot-live { animation: pulse 2.2s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
+
+/* ------------------------------------------------------------------ hallmark stamp */
+.hallmark {
+  position: relative;
+  display: grid; place-items: center;
+  width: 64px; height: 44px;
+  border: 1.5px solid rgb(var(--accent-rgb) / 0.75);
+  color: var(--accent);
+  font-family: var(--font-display);
+  font-size: 22px; letter-spacing: .02em;
+  clip-path: polygon(12% 0, 88% 0, 100% 50%, 88% 100%, 12% 100%, 0 50%);
+  background: rgb(var(--accent-rgb) / 0.06);
+}
+
+/* ------------------------------------------------------------------ tables */
+.table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.table th { text-align: left; font-weight: 500; color: var(--ink2); font-size: 12.5px; padding: 10px 12px; border-bottom: 1px solid rgb(var(--line) / 0.14); white-space: nowrap; }
+.table td { padding: calc(12px * var(--density)) 12px; border-bottom: 1px solid rgb(var(--line) / 0.07); white-space: nowrap; }
+.table tr:last-child td { border-bottom: 0; }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.table tbody tr:hover td { background: rgb(var(--line) / 0.03); }
+
+/* ------------------------------------------------------------------ engraving backdrop */
+.engraving {
+  position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden;
+  opacity: var(--engraving);
+}
+.engraving svg { position: absolute; color: var(--accent); }
+
+/* tape */
+.tape { background: var(--bg2); border-bottom: 1px solid rgb(var(--line) / 0.1); }
+
+/* skeleton */
+.skeleton { background: linear-gradient(90deg, rgb(var(--line) / .05), rgb(var(--line) / .11), rgb(var(--line) / .05)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; border-radius: var(--radius-sm); }
+@keyframes shimmer { to { background-position: -200% 0 } }
+
+/* drawer */
+.drawer-backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / .35); z-index: 60; animation: fade .2s ease; }
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); z-index: 61;
+  background: rgb(var(--surface) / max(0.86, var(--surface-alpha)));
+  -webkit-backdrop-filter: blur(calc(var(--blur) + 10px)); backdrop-filter: blur(calc(var(--blur) + 10px));
+  border-left: 1px solid rgb(var(--line) / 0.14);
+  overflow-y: auto; animation: slide .26s cubic-bezier(.2,.8,.2,1);
+}
+@keyframes slide { from { transform: translateX(24px); opacity: 0 } }
+@keyframes fade { from { opacity: 0 } }
+
+/* toast */
+.toast-wrap { position: fixed; bottom: 20px; right: 20px; z-index: 80; display: grid; gap: 10px; }
+.toast { max-width: 360px; padding: 14px 16px; border-left: 3px solid var(--accent); animation: slide .25s ease; }
+
+/* tick flash on price change */
+.flash-up { animation: flashUp .9s ease; }
+.flash-down { animation: flashDown .9s ease; }
+@keyframes flashUp { 0% { color: var(--up) } 100% { color: inherit } }
+@keyframes flashDown { 0% { color: var(--down) } 100% { color: inherit } }
+
+.scroll-x { overflow-x: auto; }
+.scroll-x::-webkit-scrollbar { height: 6px; }
+.scroll-x::-webkit-scrollbar-thumb { background: rgb(var(--line) / .15); border-radius: 9px; }
+
+}

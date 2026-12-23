@@ -1,199 +1,132 @@
-# Assay — Gold Price Prediction Platform
+<div align="center">
 
-A full-stack implementation of the *Gold Price Prediction — Website Platform Architecture* blueprint:
-live XAU/USD and INR gold rates, 1-day / 7-day / 30-day probabilistic forecasts with confidence
-bands, SHAP driver explanations, a public predicted-vs-actual track record, a purity converter and
-price alerts. It also has a theme engine with six themes and adjustable transparency.
+<a href="https://aparijit05072004.github.io/assay-gold-forecast/"><img src="gallery/hero.webp" alt="Assay: gold forecasts that show their working. The dashboard on desktop and on a phone." width="100%"></a>
 
-```
-┌──────────────┐   upsert    ┌──────────────────────┐   features   ┌────────────────────────┐
-│ Ingestion     │ ──────────▶ │ SQLite / PostgreSQL   │ ───────────▶ │ LightGBM quantiles +    │
-│ Yahoo · FRED  │             │ (+ TimescaleDB)       │              │ baseline + CQR + SHAP   │
-│ or synthetic  │             │ market_prices, macro, │ ◀─────────── │ walk-forward backtest   │
-└──────┬───────┘             │ predictions, evals…   │  predictions └────────────────────────┘
-       │ ticks                └──────────┬───────────┘
-       ▼                                 │ cached reads (Redis or in-process)
-┌──────────────┐  WebSocket   ┌──────────▼───────────┐     REST /api/v1     ┌──────────────────┐
-│ Ticker worker │ ───────────▶ │ FastAPI               │ ◀──────────────────▶ │ Next.js dashboard │
-│ + alert check │              │ auth · alerts · ops   │                      │ lightweight-charts │
-└──────────────┘              └──────────────────────┘                      └──────────────────┘
-```
+<br><br>
 
----
+[![CI](https://github.com/aparijit05072004/assay-gold-forecast/actions/workflows/ci.yml/badge.svg)](https://github.com/aparijit05072004/assay-gold-forecast/actions/workflows/ci.yml)
+[![Demo site](https://github.com/aparijit05072004/assay-gold-forecast/actions/workflows/pages.yml/badge.svg)](https://github.com/aparijit05072004/assay-gold-forecast/actions/workflows/pages.yml)
+![Python 3.10 to 3.13](https://img.shields.io/badge/Python-3.10–3.13-d9a441?labelColor=17120c)
+![FastAPI](https://img.shields.io/badge/FastAPI-backend-d9a441?labelColor=17120c)
+![LightGBM](https://img.shields.io/badge/LightGBM-quantiles-d9a441?labelColor=17120c)
+![Next.js 16](https://img.shields.io/badge/Next.js-16-d9a441?labelColor=17120c)
 
-## Quick start (VS Code)
+### [Open the live demo](https://aparijit05072004.github.io/assay-gold-forecast/) &nbsp;·&nbsp; [Browse the gallery](gallery/README.md) &nbsp;·&nbsp; [Run it locally](#run-it-locally)
 
-**You need:** Python 3.10 – 3.13 and Node.js 20.9+ (LTS). Docker is optional.
+</div>
 
-1. Unzip the project and open the folder in VS Code (`File → Open Folder…`).
-2. Open a terminal (`` Ctrl+` ``) and run:
+Assay forecasts the price of gold 1, 7 and 30 days ahead, in US dollars per ounce and rupees per
+10 grams. Each forecast is a range with a stated 80% target, not a single number. Every one is kept and
+scored when its date arrives, including the ones that miss.
 
-   ```bash
-   npm run setup     # creates backend/.venv, installs Python + Node packages, writes .env files
-   npm run dev       # starts the API (port 8000) and the website (port 3000) together
-   ```
+> [!NOTE]
+> The demo is a static site running on a **made-up market**, so you can explore every page without
+> installing anything. Its prices are not real gold rates. Run the project locally to use real data.
 
-3. Open **http://localhost:3000**.
+## What you get
 
-On the very first start the backend backfills 12 years of history, runs a walk-forward
-backtest and trains 9 models. This takes about a minute; the System page shows progress.
-Later starts take a few seconds.
+| | |
+|---|---|
+| **Forecast fan** | Low, median and high prices for three horizons, drawn on the price chart |
+| **Drivers** | Which inputs push the forecast up or down: the dollar, real yields, momentum, volatility, Indian festive seasons and more |
+| **Track record** | Every past forecast against the actual close, with hit rate, error and band coverage |
+| **India rates** | 24K, 22K and 18K per 10 g with import duty and GST, plus a full unit and purity converter |
+| **Price alerts** | Checked on every tick, delivered only to you, in the browser and optionally by e-mail |
+| **Operations page** | Data freshness, model versions, drift checks and pipeline history |
 
-You can also use VS Code itself:
+<table>
+<tr>
+<td width="50%"><img src="gallery/forecast.webp" alt="Forecast page with the price chart, 7-day fan and the median, low and high prices"><br><sub><b>Forecast.</b> A full range for each horizon.</sub></td>
+<td width="50%"><img src="gallery/track-record.webp" alt="Track record page with hit rate, band coverage and error over 30 days, 90 days and all time"><br><sub><b>Track record.</b> Scored, never rewritten.</sub></td>
+</tr>
+<tr>
+<td><img src="gallery/converter.webp" alt="Converter page showing the price of 10 grams of 22K gold with duty and GST broken out"><br><sub><b>Converter.</b> What a piece of gold costs in India.</sub></td>
+<td><img src="gallery/themes.webp" alt="The dashboard in six colour themes, four dark and two light"><br><sub><b>Six themes.</b> Colours, type, opacity and density adjust too.</sub></td>
+</tr>
+</table>
 
-- **Run and Debug → "Full stack: API + Web"** starts both with the Python debugger attached.
-- **Terminal → Run Task…** has *Setup*, *Run full stack*, *Backend tests* and *Reset local data and models*.
-- Install the recommended extensions when VS Code prompts you.
-- On Windows, select the interpreter at `backend\.venv\Scripts\python.exe` (`Ctrl+Shift+P → Python: Select Interpreter`).
+## Run it locally
 
-### Running the two halves by hand
+You need Python 3.10–3.13 and Node.js 20.9 or newer.
 
 ```bash
-# backend
-cd backend
-python -m venv .venv
-source .venv/bin/activate           # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env                # Windows: copy .env.example .env
-uvicorn app.main:app --reload --port 8000
-
-# frontend (second terminal)
-cd frontend
-npm install
-cp .env.local.example .env.local
+git clone https://github.com/aparijit05072004/assay-gold-forecast.git
+cd assay-gold-forecast
+npm run setup
 npm run dev
 ```
 
-API docs: **http://localhost:8000/docs**
+Open <http://localhost:3000>. The first start loads 12 years of prices and trains the models, which takes
+a few minutes; the System page shows progress. Later starts take seconds.
 
----
+If Yahoo Finance or FRED can't be reached, Assay starts on the synthetic market and labels it on every page.
+It moves to real data on a later start, once that is available.
 
-## Real data vs. demo data
+More: [setup and troubleshooting](docs/setup.md) · [deploying with Docker](docs/deployment.md)
 
-`DATA_SOURCE` in `backend/.env` controls where prices come from:
+## How it works
 
-| Value | Behaviour |
-|---|---|
-| `auto` (default) | Pulls real history from Yahoo Finance (gold, silver, USD/INR, DXY, S&P 500, WTI, US 10Y) and FRED (CPI, Fed funds). If they can't be reached, it falls back to the synthetic market. |
-| `yfinance` | Real data only; startup fails loudly if the providers are unreachable. |
-| `synthetic` | A deterministic simulated market that needs no network. Use it for offline demos and tests. |
+```mermaid
+flowchart LR
+    Y[Yahoo Finance<br>FRED] --> I[Ingestion<br>closed sessions only]
+    S[Synthetic market<br>offline fallback] -.-> I
+    I --> D[(SQLite or<br>TimescaleDB)]
+    D --> M[LightGBM quantiles<br>+ simple baseline]
+    M --> C[Calibrated<br>80% band]
+    C --> D
+    D --> A[FastAPI]
+    T[Live ticker<br>+ alerts] --> A
+    A -->|REST + WebSocket| W[Next.js<br>dashboard]
+```
 
-The data source is shown in the ticker tape, on the dashboard and on the System page, so synthetic
-numbers can't be mistaken for market prices. To switch sources, change the value and run `npm run reset`,
-then `npm run dev`.
+Once a day, after the New York close, the pipeline loads the new bar, scores forecasts that have matured,
+issues new ones and checks for drift. It retrains when recent error rises well above the backtest, or
+after 30 days.
 
-`LIVE_MODE=simulated` (default) produces micro-ticks every 3 seconds around the last close, so the live
-view moves even on weekends. `LIVE_MODE=yfinance` polls Yahoo Finance every `POLL_SECONDS` instead.
-Gold futures (`GC=F`) stand in for spot XAU/USD, because they are the best free proxy available.
+- [Architecture](docs/architecture.md): components, data model and API
+- [Modelling](docs/modelling.md): features, validation, calibration and full results
 
----
+## How good are the forecasts?
 
-## Blueprint coverage
+**On real gold: not measured yet.** The figures below come from six simulated markets that were not used to
+choose the method. They show that the method behaves as intended. They say nothing about real gold prices.
 
-| Blueprint section | Where it lives |
-|---|---|
-| 3.1 Ingestion, idempotent upserts on (symbol, interval, time), exponential backoff, freshness heartbeats | `backend/app/data/ingest.py`, `sources.py` |
-| 3.2 Technical, macro and calendar features (incl. Indian festive/wedding windows), **release-time** macro joins | `backend/app/ml/features.py` |
-| 3.3 1D/7D/30D targets, LightGBM quantile P10/P50/P90 + statistical baseline ensemble, conformal bands, expanding-window walk-forward with purge gap; RMSE, MAE, MAPE, directional accuracy | `backend/app/ml/engine.py` |
-| 3.4 Single ticker worker → pub/sub → WebSocket fan-out; USD/oz → INR/10g for 24K/22K/18K with duty, GST, premium | `backend/app/services/ticker.py`, `conversion.py` |
-| 3.5 Fan chart, SHAP drivers, predicted-vs-actual ledger, tick-time price alerts | `frontend/src/app/*`, `backend/app/api/*` |
-| 4 Schema: `market_prices`, `macro_indicators`, `model_registry`, `predictions`, `prediction_evals`, `users`, `price_alerts` | `backend/app/models.py` |
-| 5 `/api/v1/prices/live` (5 s TTL), `/prices/history`, `/predictions/latest`, `/predictions/accuracy`, `WS /ws/spot-ticker`, `POST /alerts` | `backend/app/api/` |
-| 5 Daily pipeline: ingest → evaluate matured → infer → invalidate cache → drift check / retrain | `backend/app/pipeline/daily.py` (scheduled weekdays 22:05 UTC) |
-| 7 Disclaimers, central upstream polling, drift + freshness monitoring, sliding-window rate limits, Pydantic validation | throughout; see the System page |
+| Horizon | Error compared with assuming no change | Direction right | Actual price inside the 80% band |
+|---|---:|---:|---:|
+| 1 day | 0.4% lower | 53% | 79% |
+| 7 days | 0.3% lower | 53% | 76% |
+| 30 days | 1.0% lower | 50% | 82% |
 
-### Honest accuracy
+Those gains are small, and gold is hard to predict. Two design choices follow from that:
 
-The ensemble is always compared against a random-walk baseline. On real gold data, short-horizon
-direction calls typically land in the low-to-mid 50% range, and the baseline is hard to beat. The
-Forecast page shows both side by side rather than hiding that. The P10–P90 band is calibrated with
-conformalized quantile regression to target 80% coverage, and the Track record page shows the coverage
-it actually achieves.
+- **The ML model has to earn its place.** At any horizon where it hasn't beaten a simple baseline, it gets
+  zero weight and the site says so. In these tests that was every 7-day forecast.
+- **The band matters more than the median.** It is calibrated on past out-of-sample errors, and the Track
+  record page shows how often it really holds.
 
-The first training run also writes up to 160 **genuine out-of-sample** walk-forward forecasts per
-horizon into the ledger, labelled *Backtest*. That gives the Track record page history from day one.
-Forecasts made later by the daily pipeline are labelled *Live*.
+With real data, your own Track record page shows the results for actual gold.
 
----
+## Limits to know about
 
-## Appearance customisation
-
-Click **Appearance** in the header to change:
-
-- **Theme:** Smelt (default), Sapphire Vault, Verdigris, Rose Gold, Ledger (light) and Platinum (light)
-- **Accent metal:** presets or any custom colour
-- **Buttons:** Solid, Glass or Outline style, with a **button opacity** slider from 0 to 100%
-- **Panels:** panel opacity, background blur, corner radius and guilloche engraving intensity
-- **Typography:** Engraved (Bodoni Moda + Hanken Grotesk), Ledger (Newsreader + IBM Plex Sans) or Precise (Sora)
-- **Density** and **Reduce motion**
-
-Settings are saved in the browser and applied before first paint, so there is no flash of the default
-theme. Every colour is a CSS variable (`frontend/src/lib/themes.ts`), so adding a theme means adding
-one object to `PRESETS`.
-
----
+- "Spot" gold is the COMEX futures price (`GC=F`), the closest free source. It can differ from true spot.
+- Rupee forecasts convert the dollar forecast at today's exchange rate, so the band leaves out currency risk.
+- Duty and GST are settings with defaults of 6% and 3%. Check the current rates. Jewellers' prices will differ.
+- Yahoo Finance is an unofficial source and sometimes limits requests.
 
 ## Project layout
 
 ```
-backend/
-  app/
-    api/            REST + WebSocket routes (prices, predictions, accounts, system)
-    data/           Yahoo/FRED connectors, synthetic market, ingestion + quality checks
-    ml/             features, quantile engine + walk-forward + SHAP, experiment tracking
-    pipeline/       bootstrap + daily pipeline, optional Prefect flow
-    services/       live ticker, alert evaluation, converter, notifications
-    models.py       SQLAlchemy schema (blueprint section 4)
-  cli.py            python cli.py backfill|train|infer|daily|bootstrap|reset
-  tests/            leakage, target, conversion and idempotency tests
-frontend/
-  src/app/          dashboard, forecast, accuracy, converter, alerts, system, auth pages
-  src/components/   charts (fan-band canvas primitive), theme customizer, shell, UI kit
-  src/lib/          API client, theme engine, formatting
-scripts/            cross-platform setup + dev runners
-docker-compose.yml  TimescaleDB + Redis + API + Web
+backend/    FastAPI service, data ingestion, models, daily pipeline, tests
+frontend/   Next.js dashboard and the static demo mode
+gallery/    screenshots of every page
+docs/       setup, architecture, modelling and deployment guides
+scripts/    setup, dev server and demo build
 ```
 
----
-
-## Production options
-
-```bash
-docker compose up --build          # TimescaleDB + Redis + API + web on :3000 / :8000
-# or keep developing locally against real Postgres/Redis:
-docker compose up -d db redis
-# then in backend/.env:
-#   DATABASE_URL=postgresql+psycopg://assay:assay@localhost:5432/assay
-#   REDIS_URL=redis://localhost:6379/0
-pip install -r backend/requirements-optional.txt
-```
-
-With PostgreSQL the API creates the TimescaleDB extension and promotes `market_prices` to a hypertable on
-boot. `backend/sql/continuous_aggregates.sql` adds a weekly OHLCV continuous aggregate.
-
-Optional integrations, all configured through `backend/.env`:
-
-- `RESEND_API_KEY`: e-mails triggered alerts
-- `SENTRY_DSN`: error tracking
-- `MLFLOW_TRACKING_URI`: logs every training run to MLflow. Runs are always written as JSON to `backend/artifacts/runs/`.
-- Prefect: `python -m app.pipeline.flows` runs the same daily pipeline as an orchestrated flow.
-
-Before deploying, change `JWT_SECRET` and `ADMIN_TOKEN`, and set `ENVIRONMENT=production`. Outside
-development, the System page's pipeline buttons require the `X-Admin-Token` header.
+Run the tests with `npm test`. To contribute, open an issue or a pull request; both the tests and the website
+build run on every change.
 
 ---
 
-## Troubleshooting
-
-| Symptom | Fix |
-|---|---|
-| Dashboard says "Can't reach the API" | The backend isn't running on port 8000. Check the `[api]` lines in the terminal. |
-| `lightgbm` import error on macOS | `brew install libomp`, then re-run `npm run setup`. |
-| Port 3000 or 8000 already in use | Stop the other process, or change the port in `scripts/dev.mjs` and `frontend/.env.local`. |
-| Want to start over | `npm run reset` deletes the local database and trained models. The next start rebuilds them. |
-| Real data never loads | Yahoo Finance sometimes rate-limits. The app falls back to synthetic data; try again later with `npm run reset`. |
-
----
-
-**Disclaimer:** forecasts are statistical estimates for information and education only, not investment
-or financial advice.
+<sub>**Not investment advice.** Forecasts are statistical estimates for information and education only. They can
+be wrong by a wide margin. Speak to a registered adviser before making financial decisions.</sub>

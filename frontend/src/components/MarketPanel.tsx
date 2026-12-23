@@ -89,7 +89,7 @@ export default function MarketPanel({
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="seg" role="group" aria-label="Candle interval">
             <button aria-pressed={interval === "1d"} onClick={() => setIv("1d")}>Daily</button>
             <button aria-pressed={interval === "1h"} onClick={() => setIv("1h")}>Hourly</button>

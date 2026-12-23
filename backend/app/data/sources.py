@@ -46,6 +46,8 @@ def with_backoff(fn: Callable[[], T], attempts: int = 4, base: float = 1.5) -> T
             return fn()
         except Exception as exc:  # noqa: BLE001 - upstream errors are heterogeneous
             last = exc
+            if i == attempts - 1:
+                break
             wait = base ** i
             log.warning("upstream call failed (%s); retrying in %.1fs", exc, wait)
             time.sleep(wait)
@@ -60,7 +62,16 @@ def _yf():
     return yf
 
 
-def yahoo_history(ticker: str, period: str, interval: str = "1d") -> pd.DataFrame:
+def _utc_index(idx: pd.DatetimeIndex, daily: bool) -> pd.DatetimeIndex:
+    if daily:
+        # A daily bar is stamped at local midnight of its exchange. Keep that calendar
+        # date: converting to UTC first moves London summer bars (USD/INR) a day back,
+        # which would show the model tomorrow's rate.
+        return idx.tz_localize(None).normalize().tz_localize("UTC")
+    return idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+
+
+def yahoo_history(ticker: str, period: str, interval: str = "1d", attempts: int = 4) -> pd.DataFrame:
     yf = _yf()
 
     def call() -> pd.DataFrame:
@@ -69,13 +80,9 @@ def yahoo_history(ticker: str, period: str, interval: str = "1d") -> pd.DataFram
             raise RuntimeError(f"no rows for {ticker}")
         return df
 
-    df = with_backoff(call)
+    df = with_backoff(call, attempts)
     df = df.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]].dropna(subset=["close"])
-    idx = pd.DatetimeIndex(df.index)
-    idx = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
-    if interval == "1d":
-        idx = idx.normalize()
-    df.index = idx
+    df.index = _utc_index(pd.DatetimeIndex(df.index), daily=interval == "1d")
     df = df[~df.index.duplicated(keep="last")]
     return df.astype(float)
 

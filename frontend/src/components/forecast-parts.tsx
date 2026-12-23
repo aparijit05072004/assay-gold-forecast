@@ -96,13 +96,20 @@ export function Drivers({ drivers, max = 6, showFeatures = false }: { drivers: D
 
 export function leanSentence(f: Forecast): string {
   const dir = f.bias === "bullish" ? "leans higher" : f.bias === "bearish" ? "leans lower" : "is roughly flat";
-  return `Over ${f.horizon_days === 1 ? "the next session" : `${f.horizon_days} days`} the model ${dir}`;
+  return `Over ${f.horizon_days === 1 ? "the next session" : `${f.horizon_days} days`} the forecast ${dir}`;
+}
+
+/** Says how much the drivers count, including when the baseline has replaced the model. */
+export function driverNote(f: Forecast): string {
+  const w = f.model?.weight ?? 0;
+  if (w === 0) return `At this horizon the ML model has not beaten the simple baseline, so the forecast uses the baseline alone. The bars show what the model sees; they do not move the ${f.horizon_days}-day median.`;
+  return `Bars show each driver's push on the ${f.horizon_days}-day median, measured with SHAP values and scaled by the model's ${Math.round(w * 100)}% share of the blend.`;
 }
 
 /* ------------------------------------------------------------------ macro board */
 export function MacroBoard({ items }: { items: MacroItem[] }) {
   return (
-    <table className="table">
+    <div className="scroll-x"><table className="table">
       <thead>
         <tr><th>Driver</th><th className="num">Latest</th><th className="num">1 day</th><th className="num">5 days</th></tr>
       </thead>
@@ -123,7 +130,7 @@ export function MacroBoard({ items }: { items: MacroItem[] }) {
           );
         })}
       </tbody>
-    </table>
+    </table></div>
   );
 }
 

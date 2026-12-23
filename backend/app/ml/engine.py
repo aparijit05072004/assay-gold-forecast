@@ -3,9 +3,10 @@
 Per horizon (1D / 7D / 30D):
   * LightGBM quantile regressors for P10 / P50 / P90 of the forward log return
   * a statistical baseline (random walk with drift + empirical volatility bands)
-  * an ensemble median weighted by inverse walk-forward MAE
-  * conformalized quantile regression (CQR) so the P10–P90 band hits its
-    nominal 80% coverage on out-of-sample data
+  * a blend of the two, weighted by inverse walk-forward MAE; LightGBM gets no
+    weight at a horizon where it has not beaten the baseline
+  * conformalized quantile regression (CQR) that aims the blended P10–P90 band
+    at 80% coverage, calibrated on earlier out-of-sample forecasts
   * TreeSHAP contributions (LightGBM `pred_contrib`) for driver explainability
 
 Validation is strictly expanding-window walk-forward with a purge gap equal
@@ -17,7 +18,7 @@ import json
 import logging
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,13 +26,15 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from ..config import ARTIFACT_DIR, get_settings
+from ..config import ARTIFACT_DIR
 from .features import build_dataset, group_of
 
 log = logging.getLogger("assay.ml")
 QUANTILES = (0.1, 0.5, 0.9)
 NOMINAL_COVERAGE = 0.8
 NUM_BOOST_ROUND = 260
+MIN_TRAIN_ROWS = 500
+MIN_CALIBRATION_ROWS = 60
 LGB_PARAMS = dict(
     learning_rate=0.03,
     num_leaves=15,
@@ -68,6 +71,12 @@ def baseline_quantiles(y_hist: pd.Series, horizon_days: int) -> tuple[float, flo
     return drift + float(lo), drift, drift + float(hi)
 
 
+def blend(model_q: np.ndarray, base_q: np.ndarray, weight: float, margin: float) -> tuple[float, float, float]:
+    """Served (low, median, high) log returns from the two sets of quantiles."""
+    lo, mid, hi = weight * np.asarray(model_q) + (1 - weight) * np.asarray(base_q)
+    return min(lo - margin, mid), mid, max(hi + margin, mid)
+
+
 # --------------------------------------------------------------------------- metrics
 def price_metrics(base: np.ndarray, actual_lr: np.ndarray, pred_lr: np.ndarray,
                   lo_lr: np.ndarray | None = None, hi_lr: np.ndarray | None = None) -> dict:
@@ -99,24 +108,51 @@ class WalkForwardResult:
     conformal_qhat: float
     seconds: float
     folds: int = 0
-    notes: list[str] = field(default_factory=list)
 
 
-def walk_forward(df: pd.DataFrame, horizon_days: int, test_days: int, step: int) -> WalkForwardResult:
+def blend_weight(err_model: np.ndarray, err_base: np.ndarray) -> float:
+    """Share given to LightGBM: inverse error, or nothing if it has not beaten the baseline."""
+    mae_m, mae_b = float(np.mean(err_model)), float(np.mean(err_base))
+    return 0.0 if mae_m >= mae_b else (1 / mae_m) / (1 / mae_m + 1 / mae_b)
+
+
+def conformal_margin(model_q: np.ndarray, base_q: np.ndarray, y: np.ndarray, weight: float, horizon_days: int) -> float:
+    """CQR correction for the blended band.
+
+    Forecasts made on consecutive days share most of their target window, so the level
+    is raised using the number of non-overlapping outcomes rather than the row count.
+    """
+    band = weight * model_q + (1 - weight) * base_q
+    scores = np.maximum(band[:, 0] - y, y - band[:, 2])
+    independent = len(y) / max(1.0, horizon_days * 5 / 7)
+    return float(np.quantile(scores, min(1.0, NOMINAL_COVERAGE * (1 + 1 / independent))))
+
+
+def walk_forward(df: pd.DataFrame, horizon_days: int, test_days: int, step: int,
+                 calibration_days: int = 0) -> WalkForwardResult:
+    """Expanding-window backtest.
+
+    The first `calibration_days` out-of-sample rows only feed the blend weight and the band
+    correction. Metrics and the ledger use the `test_days` rows after them.
+    """
     t0 = time.time()
     X, y, tpos = build_dataset(df, horizon_days)
     known = y.notna()
     Xk, yk = X[known], y[known]
     n = len(Xk)
-    start = max(n - test_days, 750)
     purge = purge_rows(horizon_days)
+    test_start = n - test_days
+    start = max(test_start - calibration_days, MIN_TRAIN_ROWS + purge)
+    if test_start - start < MIN_CALIBRATION_ROWS + purge:
+        raise RuntimeError(f"Not enough price history to backtest the {horizon_days}-day horizon "
+                           f"({n} usable days). Increase HISTORY_YEARS.")
     records = []
     folds = 0
-    for s in range(start, n, step):
-        e = min(s + step, n)
+    s = start
+    while s < n:
+        # Calibration rows matter in bulk, so they are refitted half as often.
+        e = min(s + 2 * step, test_start) if s < test_start else min(s + step, n)
         train_end = s - purge
-        if train_end < 500:
-            continue
         models = fit_quantiles(Xk.iloc[:train_end], yk.iloc[:train_end])
         b10, b50, b90 = baseline_quantiles(yk.iloc[:train_end], horizon_days)
         Xt = Xk.iloc[s:e]
@@ -129,38 +165,33 @@ def walk_forward(df: pd.DataFrame, horizon_days: int, test_days: int, step: int)
                 "target_date": df.index[int(tpos.loc[d])],
             })
         folds += 1
+        s = e
     oos = pd.DataFrame(records).set_index("date")
 
-    # Expanding (prior-only) ensemble weights & conformal correction per OOS row.
-    ens, lo, hi, w_hist, q_hist = [], [], [], [], []
-    err_m, err_b, scores = [], [], []
-    for i, (d, r) in enumerate(oos.iterrows()):
-        avail = max(0, i - purge)
-        if avail >= 40:
-            mae_m, mae_b = np.mean(err_m[:avail]), np.mean(err_b[:avail])
-            w = (1 / mae_m) / (1 / mae_m + 1 / mae_b)
-            qhat = float(np.quantile(scores[:avail], NOMINAL_COVERAGE))
-        else:
-            w, qhat = 0.5, 0.0
-        e50 = w * r.q50 + (1 - w) * r.b50
-        ens.append(e50)
-        lo.append(min(r.q10 - qhat, e50))
-        hi.append(max(r.q90 + qhat, e50))
-        w_hist.append(w)
-        q_hist.append(qhat)
-        err_m.append(abs(r.q50 - r.y))
-        err_b.append(abs(r.b50 - r.y))
-        scores.append(max(r.q10 - r.y, r.y - r.q90))
-    oos["ens50"], oos["lo"], oos["hi"], oos["w"], oos["qhat"] = ens, lo, hi, w_hist, q_hist
+    model_q = oos[["q10", "q50", "q90"]].to_numpy()
+    base_q = oos[["b10", "b50", "b90"]].to_numpy()
+    ya = oos["y"].to_numpy()
+    err_m, err_b = np.abs(model_q[:, 1] - ya), np.abs(base_q[:, 1] - ya)
 
-    base, ya = oos["base"].to_numpy(), oos["y"].to_numpy()
-    m_model = price_metrics(base, ya, oos["q50"].to_numpy(), oos["q10"].to_numpy(), oos["q90"].to_numpy())
-    m_base = price_metrics(base, ya, oos["b50"].to_numpy(), oos["b10"].to_numpy(), oos["b90"].to_numpy())
-    m_ens = price_metrics(base, ya, oos["ens50"].to_numpy(), oos["lo"].to_numpy(), oos["hi"].to_numpy())
-    mae_m, mae_b = float(np.mean(err_m)), float(np.mean(err_b))
-    weight = (1 / mae_m) / (1 / mae_m + 1 / mae_b)
-    qhat_full = float(np.quantile(scores, NOMINAL_COVERAGE))
-    return WalkForwardResult(horizon_days, oos, m_model, m_base, m_ens, weight, qhat_full,
+    # Each reported row uses only outcomes already known when it was made.
+    first = test_start - start
+    served = np.empty((len(oos) - first, 3))
+    for k, i in enumerate(range(first, len(oos))):
+        seen = i - purge
+        w = blend_weight(err_m[:seen], err_b[:seen])
+        margin = conformal_margin(model_q[:seen], base_q[:seen], ya[:seen], w, horizon_days)
+        served[k] = blend(model_q[i], base_q[i], w, margin)
+    weight = blend_weight(err_m, err_b)
+    margin = conformal_margin(model_q, base_q, ya, weight, horizon_days)
+
+    oos = oos.iloc[first:].copy()
+    oos["lo"], oos["ens50"], oos["hi"] = served.T
+    base, yt = oos["base"].to_numpy(), oos["y"].to_numpy()
+    m_model = price_metrics(base, yt, oos["q50"].to_numpy(), oos["q10"].to_numpy(), oos["q90"].to_numpy())
+    m_base = price_metrics(base, yt, oos["b50"].to_numpy(), oos["b10"].to_numpy(), oos["b90"].to_numpy())
+    m_ens = price_metrics(base, yt, served[:, 1], served[:, 0], served[:, 2])
+    m_ens["no_change_mae"] = float(np.mean(base * np.abs(np.expm1(yt))))
+    return WalkForwardResult(horizon_days, oos, m_model, m_base, m_ens, weight, margin,
                              round(time.time() - t0, 2), folds)
 
 
@@ -178,10 +209,7 @@ class HorizonModel:
     def predict(self, X_row: pd.DataFrame) -> dict:
         Xr = X_row[self.feature_names]
         q = sorted(float(self.models[a].predict(Xr)[0]) for a in QUANTILES)
-        b10, b50, b90 = self.baseline
-        p50 = self.weight_model * q[1] + (1 - self.weight_model) * b50
-        lo = min(q[0] - self.conformal_qhat, p50)
-        hi = max(q[2] + self.conformal_qhat, p50)
+        lo, p50, hi = map(float, blend(q, self.baseline, self.weight_model, self.conformal_qhat))
         contrib = self.models[0.5].predict(Xr, pred_contrib=True)[0]
         return {"lr_p10": lo, "lr_p50": p50, "lr_p90": hi, "contrib": contrib}
 
@@ -289,15 +317,12 @@ def summarize_drivers(drivers: list[dict]) -> str:
         return ""
     ups = [d for d in drivers[:4] if d["direction"] == "up"]
     downs = [d for d in drivers[:4] if d["direction"] == "down"]
-    up_pct = sum(d["contribution_pct"] for d in ups)
-    dn_pct = sum(d["contribution_pct"] for d in downs)
+    up_pct = sum(d["contribution_pct"] for d in ups[:2])  # totals cover exactly the names shown
+    dn_pct = sum(d["contribution_pct"] for d in downs[:2])
     parts = []
     if ups:
-        parts.append(f"{' and '.join(d['driver'] for d in ups[:2])} add {up_pct:+.2f}%")
+        parts.append(f"{' and '.join(d['driver'] for d in ups[:2])} {'add' if len(ups) > 1 else 'adds'} {up_pct:+.2f}%")
     if downs:
-        parts.append(f"{' and '.join(d['driver'] for d in downs[:2])} subtract {abs(dn_pct):.2f}%")
+        parts.append(f"{' and '.join(d['driver'] for d in downs[:2])} {'subtract' if len(downs) > 1 else 'subtracts'} {abs(dn_pct):.2f}%")
     return "; ".join(parts) + "."
 
-
-def settings_horizons() -> list[int]:
-    return list(get_settings().horizons)

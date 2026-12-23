@@ -11,7 +11,8 @@ export function useUnit() {
   const { live } = useLive();
   const fx = live?.usdinr ?? null;
   const inrMode = unit === "INR_10G" && fx != null;
-  const conv = (usdOz: number, fxAt?: number) => (inrMode ? toInr10g(usdOz, fxAt ?? fx!) : usdOz);
+  const costs = live?.assumptions;
+  const conv = (usdOz: number, fxAt?: number) => (inrMode && costs ? toInr10g(usdOz, fxAt ?? fx!, costs) : usdOz);
   const fmt = (usdOz: number | null | undefined, digits?: number) =>
     usdOz == null ? "—" : inrMode ? inr(conv(usdOz), digits ?? 0) : usd(usdOz, digits ?? 2);
   return { unit, inrMode, fx, conv, fmt, suffix: inrMode ? "₹ per 10g, 24K" : "US$ per troy oz" };
@@ -100,6 +101,17 @@ export function PageHead({ title, lede, children }: { title: string; lede?: Reac
       </div>
       {children}
     </div>
+  );
+}
+
+/** Rupee forecasts are dollar forecasts at one exchange rate; say so wherever a band is shown. */
+export function RupeeNote() {
+  const { inrMode, fx } = useUnit();
+  if (!inrMode || fx == null) return null;
+  return (
+    <p className="muted mt-3 text-[12.5px]">
+      Rupee figures convert the dollar forecast at today&apos;s ₹{fx.toFixed(2)}. The band does not include exchange-rate risk.
+    </p>
   );
 }
 

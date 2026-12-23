@@ -62,6 +62,7 @@ def latest(db: Session = Depends(get_db)) -> dict:
             "driver_summary": summarize_drivers(drivers),
             "model": {"id": reg.id, "name": reg.model_name, "version": reg.version,
                       "trained_at": iso(reg.trained_at),
+                      "weight": (reg.metrics_json or {}).get("weight_model"),
                       "backtest": {k: ens.get(k) for k in ("mae", "mape", "directional_accuracy",
                                                            "coverage_p10_p90", "n")}} if reg else None,
         })
@@ -69,7 +70,8 @@ def latest(db: Session = Depends(get_db)) -> dict:
         raise HTTPException(503, STATE.get("message") or "Models are still training. Retry shortly.")
     res = {"forecasts": out, "data_source": current_source(db),
            "disclaimer": "Statistical estimates for information and education only — not investment advice."}
-    cache.set_json("assay:pred:latest", res, ttl=300)
+    if _fx():  # don't keep a copy made before the rupee rate was loaded
+        cache.set_json("assay:pred:latest", res, ttl=300)
     return res
 
 
@@ -92,6 +94,8 @@ def _summary(rows: list[tuple[Prediction, PredictionEval]]) -> dict:
 @router.get("/predictions/accuracy")
 def accuracy(horizon: int | None = Query(None), db: Session = Depends(get_db)) -> dict:
     """Rolling 30/90-day MAE, MAPE, directional accuracy and the predicted-vs-actual series."""
+    if horizon is not None and horizon not in get_settings().horizons:
+        raise HTTPException(422, f"Horizon must be one of {get_settings().horizons}.")
     key = f"assay:pred:acc:{horizon}"
     if hit := cache.get_json(key):
         return hit

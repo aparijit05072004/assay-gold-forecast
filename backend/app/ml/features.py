@@ -11,6 +11,7 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..data.ingest import cpi_yoy
 from ..models import MacroIndicator, MarketPrice
 
 DECISION_OFFSET = pd.Timedelta(hours=21, minutes=30)  # after COMEX settlement, UTC
@@ -79,7 +80,7 @@ def load_market_frame(db: Session) -> pd.DataFrame:
         mdf["period"] = pd.to_datetime(mdf["period"])
         cpi = mdf[mdf.code == "CPI"].sort_values("period").copy()
         if len(cpi) > 13:
-            cpi["value"] = (cpi["value"] / cpi["value"].shift(12) - 1) * 100
+            cpi["value"] = cpi["period"].dt.date.map(cpi_yoy(dict(zip(cpi["period"].dt.date, cpi["value"]))))
             mdf = pd.concat([mdf[mdf.code != "CPI"], cpi.assign(code="CPI_YOY").dropna()])
     df = df.reset_index().rename(columns={"time": "date"})
     df["decision_time"] = df["date"] + DECISION_OFFSET

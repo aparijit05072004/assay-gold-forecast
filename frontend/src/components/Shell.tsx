@@ -7,7 +7,8 @@ import { Bell, LogOut, Menu, SlidersHorizontal, X } from "lucide-react";
 import { useAuth, useLive, usePrefs } from "./Providers";
 import ThemeCustomizer from "./ThemeCustomizer";
 import Engraving from "./Engraving";
-import { inr, num, pct, signClass, sourceLabel, usd } from "@/lib/format";
+import { DEMO, REPO_URL, demoMeta } from "@/lib/demo";
+import { dateLong, inr, num, pct, signClass, sourceLabel, usd } from "@/lib/format";
 
 const NAV = [
   { href: "/", label: "Dashboard" },
@@ -51,6 +52,11 @@ function Tape() {
           <span className={`dot ${status === "live" ? "dot-live" : ""}`} style={{ color: dot }} />
           {statusText}
         </span>
+        {live && (
+          <span className="shrink-0" style={{ color: "var(--accent)" }} title="Where prices come from">
+            {sourceLabel(live.data_source)}{live.source === "simulated" ? live.data_source === "synthetic" ? "" : ", simulated ticks" : ", live quotes"}
+          </span>
+        )}
         {items.map((it) => (
           <span key={it.k} className="flex shrink-0 items-baseline gap-2">
             <span className="muted">{it.k}</span>
@@ -58,12 +64,20 @@ function Tape() {
             <span className={signClass(it.c)}>{pct(it.c)}</span>
           </span>
         ))}
-        {live && (
-          <span className="ml-auto shrink-0 muted" title="Where prices come from">
-            {sourceLabel(live.data_source)}, {live.source === "simulated" ? "simulated ticks" : "live quotes"}
-          </span>
-        )}
+
       </div>
+    </div>
+  );
+}
+
+/** Always visible in the static demo, so nobody mistakes synthetic numbers for the gold price. */
+function DemoBanner() {
+  const [made, setMade] = useState("");
+  useEffect(() => { demoMeta().then((m) => setMade(dateLong(m.generated_at))).catch(() => {}); }, []);
+  return (
+    <div className="relative z-20 px-5 py-2 text-center text-[13.5px]" style={{ background: "var(--accent)", color: "var(--accent-ink)" }}>
+      <strong style={{ fontWeight: 600 }}>Demo with made-up prices.</strong> This is a synthetic market{made && `, generated ${made}`}, not real gold rates.{" "}
+      <a href={REPO_URL} style={{ textDecoration: "underline", textUnderlineOffset: 3 }}>Run the full app from GitHub</a>
     </div>
   );
 }
@@ -93,6 +107,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     <>
       <Engraving />
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 btn btn-primary">Skip to content</a>
+      {DEMO && <DemoBanner />}
       <header className="relative z-20" style={{ background: "rgb(var(--surface) / calc(var(--surface-alpha) * 0.6))", backdropFilter: "blur(var(--blur))", WebkitBackdropFilter: "blur(var(--blur))", borderBottom: "1px solid rgb(var(--line) / .1)" }}>
         <div className="mx-auto flex h-16 max-w-[1320px] items-center gap-4 px-5">
           <Link href="/" className="flex items-center gap-3" aria-label="Assay home">
@@ -117,7 +132,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <button className="btn btn-quiet btn-sm" onClick={() => setCustom(true)} aria-label="Customize appearance">
               <SlidersHorizontal size={15} /> <span className="hidden md:inline">Appearance</span>
             </button>
-            {user ? (
+            {DEMO ? null : user ? (
               <>
                 <Link href="/alerts" className="btn btn-ghost btn-sm hidden md:inline-flex"><Bell size={15} /> {user.display_name || user.email.split("@")[0]}</Link>
                 <button className="btn btn-ghost btn-sm btn-icon" onClick={signOut} aria-label="Sign out" title="Sign out"><LogOut size={15} /></button>

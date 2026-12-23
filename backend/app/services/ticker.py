@@ -6,6 +6,9 @@ by simulating micro-moves around the last close — then:
   * fans ticks out to WebSocket clients
   * rolls ticks into 1-minute and 1-hour OHLC bars
   * evaluates every ACTIVE price alert on each tick
+
+Simulated ticks over real history are display-only: they are never stored as
+bars and never trigger an alert.
 """
 from __future__ import annotations
 
@@ -15,13 +18,16 @@ import math
 import random
 import time
 from collections import deque
-from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
 
 from ..cache import cache
 from ..config import get_settings
+from ..data.ingest import current_source
 from ..db import session_scope
+from ..market_clock import last_settled_session, market_open, session_date
 from ..models import MarketPrice, PriceAlert, User
 from . import conversion
 from .broadcaster import broadcaster
@@ -30,22 +36,15 @@ from .notifications import send_email
 log = logging.getLogger("assay.ticker")
 SYMBOLS = ("XAUUSD", "USDINR", "XAGUSD", "DXY")
 VOL_PER_TICK = {"XAUUSD": 0.00022, "USDINR": 0.00004, "XAGUSD": 0.0004, "DXY": 0.00006}
-
-
-def market_open(now: datetime | None = None) -> bool:
-    """COMEX gold trades Sun 23:00 – Fri 22:00 UTC with a daily 22:00–23:00 UTC break."""
-    now = now or datetime.now(timezone.utc)
-    wd, h = now.weekday(), now.hour
-    if wd == 5 or (wd == 6 and h < 23) or (wd == 4 and h >= 22):
-        return False
-    return h != 22
+_mailer = ThreadPoolExecutor(max_workers=2, thread_name_prefix="assay-mail")
 
 
 class Ticker:
     def __init__(self) -> None:
         self.prices: dict[str, float] = {}
-        self.prev_close: dict[str, float] = {}
-        self.anchor: dict[str, float] = {}
+        self.closes: dict[str, list[tuple[date, float]]] = {}  # newest first, up to two
+        self.data_source = "none"
+        self.session: date | None = None
         self.day_high = 0.0
         self.day_low = math.inf
         self.history: deque[tuple[float, float]] = deque(maxlen=240)
@@ -60,6 +59,11 @@ class Ticker:
     # ------------------------------------------------------------------ lifecycle
     def load_reference(self) -> bool:
         with session_scope() as db:
+            source = current_source(db)
+            if source != self.data_source:  # history was replaced; old prices mean nothing now
+                self.data_source = source
+                self.prices, self.closes, self.bar_1m, self.session = {}, {}, None, None
+                self.history.clear()
             for sym in SYMBOLS:
                 rows = db.scalars(
                     select(MarketPrice).where(MarketPrice.symbol == sym, MarketPrice.interval == "1d")
@@ -67,11 +71,35 @@ class Ticker:
                 ).all()
                 if not rows:
                     continue
-                last = rows[0]
-                self.anchor[sym] = last.close
-                self.prev_close[sym] = rows[1].close if len(rows) > 1 else last.close
-                self.prices.setdefault(sym, last.close)
+                self.closes[sym] = [(r.time.date(), r.close) for r in rows]
+                self.prices.setdefault(sym, rows[0].close)
         return "XAUUSD" in self.prices
+
+    @property
+    def mode(self) -> str:
+        """Effective live mode: "auto" follows the history, so real data gets real quotes."""
+        configured = get_settings().live_mode
+        if configured != "auto":
+            return configured
+        return "yfinance" if self.data_source == "yfinance" else "simulated"
+
+    @property
+    def trusted(self) -> bool:
+        """Ticks may be stored and alerted on only if they match the history they extend."""
+        return (self.source == "yfinance") == (self.data_source == "yfinance")
+
+    @staticmethod
+    def _display_session() -> date:
+        return session_date() if market_open() else last_settled_session()
+
+    def prev_close(self, sym: str) -> float | None:
+        """Close of the session before the one on screen."""
+        rows = self.closes.get(sym)
+        if not rows:
+            return None
+        if rows[0][0] < self._display_session() or len(rows) == 1:
+            return rows[0][1]
+        return rows[1][1]
 
     def start(self) -> None:
         if self._task is None:
@@ -95,9 +123,10 @@ class Ticker:
                 if not self.prices and not await asyncio.to_thread(self.load_reference):
                     await asyncio.sleep(2)
                     continue
-                if s.live_mode == "yfinance":
-                    await asyncio.to_thread(self._poll_yahoo)
-                    await self._on_tick()
+                if self.mode == "yfinance":
+                    # A failed poll is not a tick: freshness must show the feed is stale.
+                    if await asyncio.to_thread(self._poll_yahoo):
+                        await self._on_tick()
                     await asyncio.sleep(s.poll_seconds)
                 else:
                     self._simulate()
@@ -115,19 +144,25 @@ class Ticker:
         for sym in SYMBOLS:
             if sym not in self.prices:
                 continue
-            p, a = self.prices[sym], self.anchor.get(sym, self.prices[sym])
+            p = self.prices[sym]
+            a = self.closes[sym][0][1] if self.closes.get(sym) else p
             pull = 0.02 * math.log(a / p)  # mean-revert so the tape never drifts far
             self.prices[sym] = p * math.exp(pull + random.gauss(0, VOL_PER_TICK[sym]))
 
-    def _poll_yahoo(self) -> None:
+    def _poll_yahoo(self) -> bool:
+        """Refresh quotes. True when gold itself was updated."""
         from ..data.sources import YAHOO_TICKERS, yahoo_last_price
 
-        for sym in ("XAUUSD", "USDINR", "XAGUSD", "DXY"):
+        gold_updated = False
+        for sym in SYMBOLS:
             try:
                 self.prices[sym] = yahoo_last_price(YAHOO_TICKERS[sym])
-                self.source = "yfinance"
+                gold_updated = gold_updated or sym == "XAUUSD"
             except Exception as exc:  # noqa: BLE001
                 log.warning("live poll %s failed: %s", sym, exc)
+        if gold_updated:
+            self.source = "yfinance"
+        return gold_updated
 
     # ------------------------------------------------------------------ tick handling
     def snapshot(self) -> dict:
@@ -135,14 +170,18 @@ class Ticker:
         if not g or not fx:
             return {}
         def chg(sym: str) -> float | None:
-            pc = self.prev_close.get(sym)
+            pc = self.prev_close(sym)
             return round((self.prices[sym] / pc - 1) * 100, 4) if pc and sym in self.prices else None
         rates = conversion.all_rates(g, fx)
-        prev_rates = conversion.all_rates(self.prev_close.get("XAUUSD", g), self.prev_close.get("USDINR", fx))
+        prev_gold = self.prev_close("XAUUSD") or g
+        prev_rates = conversion.all_rates(prev_gold, self.prev_close("USDINR") or fx)
         return {
             "type": "tick",
             "ts": (self.last_tick_at or datetime.now(timezone.utc)).isoformat(),
             "source": self.source,
+            "data_source": self.data_source,
+            "alerts_active": self.trusted,
+            "assumptions": conversion.assumptions(),
             "market_open": market_open(),
             "xauusd": round(g, 2),
             "usdinr": round(fx, 4),
@@ -152,7 +191,7 @@ class Ticker:
             "usdinr_change_pct": chg("USDINR"),
             "xagusd_change_pct": chg("XAGUSD"),
             "dxy_change_pct": chg("DXY"),
-            "prev_close": round(self.prev_close.get("XAUUSD", g), 2),
+            "prev_close": round(prev_gold, 2),
             "day_high": round(self.day_high, 2) if self.day_high else None,
             "day_low": round(self.day_low, 2) if math.isfinite(self.day_low) else None,
             "inr_per_10g": rates,
@@ -164,18 +203,19 @@ class Ticker:
         now = datetime.now(timezone.utc)
         self.last_tick_at = now
         g = self.prices["XAUUSD"]
+        session = self._display_session()
+        if session != self.session:
+            self.session, self.day_high, self.day_low = session, 0.0, math.inf
         self.day_high = max(self.day_high, g)
         self.day_low = min(self.day_low, g)
         self.history.append((now.timestamp(), g))
         snap = self.snapshot()
         cache.set_json("spot:latest", snap, ttl=None)
         broadcaster.publish(snap)
-        if cache.kind == "redis":
-            try:
-                cache.backend.r.publish("assay:ticks", __import__("json").dumps(snap))
-            except Exception:  # noqa: BLE001
-                pass
-        await asyncio.to_thread(self._roll_bars, now, g)
+        if not self.trusted:
+            return
+        if market_open(now):
+            await asyncio.to_thread(self._roll_bars, now, g)
         await asyncio.to_thread(self._evaluate_alerts, snap)
 
     def _roll_bars(self, now: datetime, price: float) -> None:
@@ -220,6 +260,7 @@ class Ticker:
             (a["condition"] == "ABOVE" and v >= a["target"]) or (a["condition"] == "BELOW" and v <= a["target"]))]
         if not fired:
             return
+        outbox: list[tuple[str, str, dict]] = []  # sent only once the change is committed
         with session_scope() as db:
             for a in fired:
                 row = db.get(PriceAlert, a["id"])
@@ -231,10 +272,13 @@ class Ticker:
                 label = "XAU/USD per oz" if row.symbol == "XAUUSD" else f"{row.symbol[3:]} gold per 10g"
                 cur = "$" if row.symbol == "XAUUSD" else "₹"
                 msg = f"{label} is {cur}{price:,.2f}, {row.condition.lower()} your {cur}{row.target_value:,.2f} target."
-                broadcaster.publish({"type": "alert", "user_id": row.user_id, "alert_id": row.id, "message": msg,
-                                     "price": price, "ts": row.triggered_at.isoformat()})
-                if user:
-                    send_email(user.email, "Your gold price alert triggered", f"<p>{msg}</p>")
+                outbox.append((row.user_id, user.email if user else "", {
+                    "type": "alert", "alert_id": row.id, "message": msg, "price": price,
+                    "ts": row.triggered_at.isoformat()}))
+        for user_id, email, event in outbox:
+            broadcaster.publish(event, user_id=user_id)
+            if email:  # off the tick path: a slow mail provider must not stall prices
+                _mailer.submit(send_email, email, "Your gold price alert triggered", f"<p>{event['message']}</p>")
         self.alerts = [a for a in self.alerts if a not in fired]
 
 

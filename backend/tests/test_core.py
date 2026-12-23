@@ -1,9 +1,5 @@
-"""Core guarantees: no look-ahead in features, correct targets, sane conversion, working API."""
+"""Core guarantees: no look-ahead in features, correct targets, sane conversion, repeatable loads."""
 from __future__ import annotations
-
-import os
-
-os.environ.setdefault("DATA_SOURCE", "synthetic")
 
 import numpy as np
 import pandas as pd

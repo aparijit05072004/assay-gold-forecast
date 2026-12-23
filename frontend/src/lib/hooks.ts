@@ -8,31 +8,33 @@ export function useApi<T>(path: string | null, opts: { refreshMs?: number; auth?
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(Boolean(path));
-  const alive = useRef(true);
+  const current = useRef(0); // only the newest path may write state
 
   const load = useCallback(async () => {
     if (!path) return;
+    const mine = current.current;
     try {
       const d = await api<T>(path, { auth: opts.auth });
-      if (alive.current) {
+      if (current.current === mine) {
         setData(d);
         setError(null);
       }
     } catch (e) {
-      if (alive.current) setError(e as ApiError);
+      if (current.current === mine) setError(e as ApiError);
     } finally {
-      if (alive.current) setLoading(false);
+      if (current.current === mine) setLoading(false);
     }
   }, [path, opts.auth]);
 
   useEffect(() => {
-    alive.current = true;
+    current.current += 1;
+    setData(null);
+    setError(null);
     setLoading(Boolean(path));
     load();
-    if (!opts.refreshMs) return () => { alive.current = false; };
-    const id = setInterval(load, opts.refreshMs);
+    const id = opts.refreshMs ? setInterval(load, opts.refreshMs) : undefined;
     return () => {
-      alive.current = false;
+      current.current += 1;
       clearInterval(id);
     };
   }, [load, opts.refreshMs, path]);

@@ -76,7 +76,7 @@ export default function AccuracyPage() {
               {drift && (
                 <span className={`chip ${drift.drifted ? "chip-down" : "chip-up"}`}>
                   <span className="dot" />
-                  {drift.drifted ? "Drift detected, retraining scheduled" : `No drift: 30-day MAPE ${num(drift.rolling_30d_mape, 2)}% under ${num(drift.threshold, 1)}% limit`}
+                  {drift.drifted ? "Drift detected, retraining scheduled" : `No drift: 30-day MAPE ${num(drift.rolling_30d_mape, 2)}%, limit ${num(drift.threshold, 2)}%`}
                 </span>
               )}
             </div>
@@ -134,7 +134,7 @@ export default function AccuracyPage() {
           {data && data.pending.filter((p) => p.horizon_days === h).length > 0 && (
             <section className="panel mt-6">
               <h2 className="h-section mb-3">Waiting to be scored</h2>
-              <table className="table">
+              <div className="scroll-x"><table className="table">
                 <thead><tr><th>Made on</th><th>Target</th><th className="num">Forecast P50</th><th className="num">Band</th></tr></thead>
                 <tbody>
                   {data.pending.filter((p) => p.horizon_days === h).map((p) => (
@@ -142,7 +142,7 @@ export default function AccuracyPage() {
                       <td className="num">{fmt(p.p50)}</td><td className="num muted">{fmt(p.p10, 0)} to {fmt(p.p90, 0)}</td></tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </section>
           )}
         </>

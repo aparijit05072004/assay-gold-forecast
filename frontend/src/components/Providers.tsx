@@ -1,7 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, Live, TOKEN_KEY, User, WS_URL } from "@/lib/api";
+import { api, ApiError, Live, TOKEN_KEY, User, WS_URL } from "@/lib/api";
+import { DEMO, DEMO_USER, startDemoFeed } from "@/lib/demo";
 import { DEFAULT_THEME, STORAGE_KEY, ThemeSettings, presetMode, themeVars } from "@/lib/themes";
 
 /* ================================================================== theme */
@@ -111,11 +112,12 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
+    if (DEMO) { setUser(DEMO_USER); setReady(true); return; }
     const t = localStorage.getItem(TOKEN_KEY);
     if (!t) { setReady(true); return; }
     api<User>("/auth/me", { auth: true })
       .then(setUser)
-      .catch(() => localStorage.removeItem(TOKEN_KEY))
+      .catch((e) => { if (e instanceof ApiError && e.status === 401) localStorage.removeItem(TOKEN_KEY); })
       .finally(() => setReady(true));
   }, []);
   const signIn = useCallback((token: string, u: User) => {
@@ -138,10 +140,23 @@ function LiveProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<LiveState>({ live: null, status: "connecting", lastAt: 0 });
   const { user } = useAuth();
   const { push } = useToast();
-  const userRef = useRef<string | null>(null);
-  userRef.current = user?.id ?? null;
+  const socket = useRef<WebSocket | null>(null);
+
+  // Tells the server whose alerts to send here. Runs on connect and whenever the account changes.
+  const identify = useCallback(() => {
+    if (socket.current?.readyState === WebSocket.OPEN) {
+      socket.current.send(JSON.stringify({ type: "auth", token: localStorage.getItem(TOKEN_KEY) ?? "" }));
+    }
+  }, []);
+  useEffect(() => { if (!DEMO) identify(); }, [user, identify]);
 
   useEffect(() => {
+    if (DEMO) {
+      return startDemoFeed(
+        (live) => setState({ live, status: "live", lastAt: Date.now() }),
+        (body) => push({ title: "Price alert triggered", body, tone: "up" }),
+      );
+    }
     let ws: WebSocket | null = null;
     let retry = 0;
     let closed = false;
@@ -164,12 +179,13 @@ function LiveProvider({ children }: { children: React.ReactNode }) {
     const connect = () => {
       if (closed) return;
       try { ws = new WebSocket(WS_URL); } catch { startPolling(); return; }
-      ws.onopen = () => { retry = 0; stopPolling(); };
+      socket.current = ws;
+      ws.onopen = () => { retry = 0; stopPolling(); identify(); };
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "tick") {
-          setState((s) => ({ live: { ...msg, data_source: s.live?.data_source ?? msg.data_source }, status: "live", lastAt: Date.now() }));
-        } else if (msg.type === "alert" && msg.user_id && msg.user_id === userRef.current) {
+          setState({ live: msg, status: "live", lastAt: Date.now() });
+        } else if (msg.type === "alert") {
           push({ title: "Price alert triggered", body: msg.message, tone: "up" });
         }
       };
@@ -182,15 +198,13 @@ function LiveProvider({ children }: { children: React.ReactNode }) {
       ws.onerror = () => ws?.close();
     };
     connect();
-    // the WebSocket doesn't carry data_source; fetch it once
-    api<Live>("/prices/live").then((l) => setState((s) => ({ ...s, live: s.live ? { ...s.live, data_source: l.data_source } : l, lastAt: Date.now() }))).catch(() => {});
     return () => {
       closed = true;
       stopPolling();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [push]);
+  }, [push, identify]);
 
   return <LiveContext.Provider value={state}>{children}</LiveContext.Provider>;
 }

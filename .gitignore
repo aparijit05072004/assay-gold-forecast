@@ -3,12 +3,15 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+.env
 backend/.env
 backend/data/
 backend/artifacts/
 # Node
 node_modules/
 frontend/.next/
+frontend/out/
+frontend/public/demo/
 frontend/.env.local
 frontend/tsconfig.tsbuildinfo
 frontend/next-env.d.ts

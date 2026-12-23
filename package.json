@@ -2,13 +2,15 @@
   "name": "assay-gold-forecast",
   "version": "1.0.0",
   "private": true,
-  "description": "Gold price prediction platform: FastAPI + LightGBM quantile forecasts + Next.js dashboard",
+  "description": "Gold price forecasting platform: FastAPI + LightGBM quantile forecasts + Next.js dashboard",
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:api": "node scripts/dev.mjs api",
     "dev:web": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
+    "demo:build": "node scripts/demo.mjs",
+    "docker:env": "node scripts/docker-env.mjs",
     "test": "node scripts/dev.mjs test",
     "reset": "node scripts/dev.mjs reset"
   },

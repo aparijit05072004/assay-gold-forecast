@@ -4,8 +4,8 @@ import { useState } from "react";
 import { Check, Minus } from "lucide-react";
 import { useLive } from "@/components/Providers";
 import MarketPanel from "@/components/MarketPanel";
-import { Drivers, MacroBoard, MoreLink, TermStructure, leanSentence } from "@/components/forecast-parts";
-import { Disclaimer, ErrorNote, Skeleton, Sparkline, TickNumber, useUnit } from "@/components/ui";
+import { Drivers, MacroBoard, MoreLink, TermStructure, driverNote, leanSentence } from "@/components/forecast-parts";
+import { Disclaimer, ErrorNote, RupeeNote, Skeleton, Sparkline, TickNumber, useUnit } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import type { Accuracy, LatestForecasts, MacroItem } from "@/lib/api";
 import { dateShort, inr, num, pct, signClass, sourceLabel, usd } from "@/lib/format";
@@ -34,9 +34,13 @@ function AssaySlip() {
     <div className="panel flex h-full flex-col">
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-[15px]" style={{ fontWeight: 500 }}>{inrMode ? "24K gold, per 10 grams" : "Gold spot, per troy ounce"}</h1>
-        <span className={`chip ${live.market_open ? "chip-up" : ""}`}>
-          <span className={`dot ${live.market_open ? "dot-live" : ""}`} />{live.market_open ? "Market open" : "Market closed"}
-        </span>
+        {live.source === "simulated" ? (
+          <span className="chip chip-accent" title="These ticks are generated around the last close. They are not market quotes.">Simulated ticks</span>
+        ) : (
+          <span className={`chip ${live.market_open ? "chip-up" : ""}`}>
+            <span className={`dot ${live.market_open ? "dot-live" : ""}`} />{live.market_open ? "Market open" : "Market closed"}
+          </span>
+        )}
       </div>
 
       <TickNumber value={main} className="numeral mt-4 block" style={{ fontSize: "clamp(52px, 6.4vw, 86px)", lineHeight: 0.95 }}>
@@ -71,7 +75,7 @@ function AssaySlip() {
           </div>
         ))}
       </div>
-      <p className="muted mt-4 text-[12.5px]">Includes 6% import duty and 3% GST. Adjust these in the <MoreLink href="/converter">converter</MoreLink>.</p>
+      <p className="muted mt-4 text-[12.5px]">Includes {num(live.assumptions.import_duty_pct, 1)}% import duty and {num(live.assumptions.gst_pct, 1)}% GST. Adjust these in the <MoreLink href="/converter">converter</MoreLink>.</p>
 
       <div className="mt-auto pt-6">
         <Sparkline values={live.spark} width={420} height={46} />
@@ -102,7 +106,7 @@ function TrackStrip() {
           <div><div className="label">Avg. miss, 30d</div><div className="numeral text-[26px]">{num(h.rolling_30d.mape, 2)}%</div></div>
         </div>
       </div>
-      <div className="mt-5 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${last.length}, minmax(0, 1fr))` }}>
+      <div className="mt-5 grid grid-cols-10 gap-1.5 md:grid-cols-20">
         {last.map((r) => (
           <div key={r.as_of_date} title={`${dateShort(r.target_date)}: forecast ${usd(r.p50)}, actual ${usd(r.actual)} (${pct(r.pct_error)})`}
             className="grid place-items-center py-2" style={{
@@ -157,14 +161,14 @@ export default function Dashboard() {
           <MoreLink href="/forecast">Forecast detail and model card</MoreLink>
         </div>
         {fc.error ? <ErrorNote message={fc.error.message} onRetry={fc.reload} />
-          : forecasts ? <TermStructure forecasts={forecasts} selected={h} onSelect={setH} />
+          : forecasts ? <><TermStructure forecasts={forecasts} selected={h} onSelect={setH} /><RupeeNote /></>
           : <div className="grid gap-3"><Skeleton h={44} /><Skeleton h={44} /><Skeleton h={44} /></div>}
       </section>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
         <section className="panel">
           <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="h-section">What is moving the forecast</h2>
+            <h2 className="h-section">{sel?.model?.weight === 0 ? "What the model sees" : "What is moving the forecast"}</h2>
             <div className="seg" role="group" aria-label="Horizon">
               {(forecasts ?? []).map((f) => (
                 <button key={f.horizon_days} aria-pressed={h === f.horizon_days} onClick={() => setH(f.horizon_days)}>
@@ -174,7 +178,7 @@ export default function Dashboard() {
             </div>
           </div>
           <p className="muted mb-5 text-[14px]" style={{ maxWidth: "68ch" }}>
-            {sel?.driver_summary ? `${sel.driver_summary} ` : ""}Bars show each driver&apos;s push on the {h}-day median, measured with SHAP values.
+            {sel?.model?.weight ? `${sel.driver_summary} ` : ""}{sel && driverNote(sel)}
           </p>
           {sel ? <Drivers drivers={sel.drivers} /> : <div className="grid gap-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} h={30} />)}</div>}
         </section>

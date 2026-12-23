@@ -201,6 +201,9 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
   background: rgb(var(--accent-rgb) / 0.06);
 }
 
+/* Grid children default to their content's width, which pushes phones into sideways scrolling. */
+.grid > * { min-width: 0; }
+
 /* ------------------------------------------------------------------ tables */
 .table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .table th { text-align: left; font-weight: 500; color: var(--ink2); font-size: 12.5px; padding: 10px 12px; border-bottom: 1px solid rgb(var(--line) / 0.14); white-space: nowrap; }

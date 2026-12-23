@@ -10,9 +10,10 @@ from sqlalchemy.orm import Session
 
 from ..cache import cache
 from ..db import get_db
-from ..data.ingest import current_source
+from ..data.ingest import cpi_yoy, current_source
 from ..models import MacroIndicator, MarketPrice
 from ..schemas import iso
+from ..security import rate_limit
 from ..services import conversion
 from ..services.ticker import ticker
 
@@ -20,7 +21,7 @@ router = APIRouter(prefix="/prices", tags=["prices"])
 
 
 @router.get("/live")
-def live(db: Session = Depends(get_db)) -> dict:
+def live() -> dict:
     """Latest XAU/USD, USD/INR, 24h change and INR per 10g (24K/22K/18K). 5s TTL."""
     snap = cache.get_json("assay:live")
     if snap:
@@ -28,12 +29,11 @@ def live(db: Session = Depends(get_db)) -> dict:
     snap = ticker.snapshot() or cache.get_json("spot:latest")
     if not snap:
         raise HTTPException(503, "Live prices are starting up. Retry in a few seconds.")
-    snap = {**snap, "data_source": current_source(db), "assumptions": conversion.assumptions()}
     cache.set_json("assay:live", snap, ttl=5)
     return snap
 
 
-@router.get("/history")
+@router.get("/history", dependencies=[Depends(rate_limit("history", 120, 60))])
 def history(
     symbol: Literal["XAUUSD", "XAGUSD", "USDINR", "DXY", "SPX", "WTI"] = "XAUUSD",
     interval: Literal["1m", "1h", "1d"] = "1d",
@@ -42,8 +42,9 @@ def history(
     limit: int = Query(1500, ge=10, le=5000),
     db: Session = Depends(get_db),
 ) -> dict:
-    key = f"assay:hist:{symbol}:{interval}:{start}:{end}:{limit}"
-    if interval == "1d" and (hit := cache.get_json(key)):
+    # Only the plain daily series is cached: arbitrary date ranges would each need their own copy.
+    key = f"assay:hist:{symbol}:{limit}" if interval == "1d" and not start and not end else None
+    if key and (hit := cache.get_json(key)):
         return hit
     q = select(MarketPrice).where(MarketPrice.symbol == symbol, MarketPrice.interval == interval)
     if start:
@@ -61,7 +62,7 @@ def history(
             for r in rows
         ],
     }
-    if interval == "1d":
+    if key:
         cache.set_json(key, out, ttl=300)
     return out
 
@@ -86,13 +87,15 @@ def macro(db: Session = Depends(get_db)) -> dict:
     for code, label in (("US10Y", "US 10Y yield"), ("FEDRATE", "Fed funds rate"), ("CPI", "US CPI index")):
         rows = db.scalars(select(MacroIndicator).where(MacroIndicator.indicator_code == code,
                                                        MacroIndicator.released_at <= now)
-                          .order_by(MacroIndicator.released_at.desc()).limit(13)).all()
+                          .order_by(MacroIndicator.released_at.desc()).limit(26)).all()
         if len(rows) >= 6:
-            if code == "CPI" and len(rows) >= 13:
-                items.append({"code": "CPI_YOY", "label": "US CPI inflation (YoY)",
-                              "value": (rows[0].value / rows[12].value - 1) * 100, "unit": "%",
-                              "change_1d_pct": None, "change_5d_pct": None,
-                              "as_of": rows[0].period_date.isoformat(), "released_at": iso(rows[0].released_at)})
+            if code == "CPI":
+                yoy = cpi_yoy({r.period_date: r.value for r in rows})
+                if latest := next((r for r in rows if r.period_date in yoy), None):
+                    items.append({"code": "CPI_YOY", "label": "US CPI inflation (YoY)",
+                                  "value": yoy[latest.period_date], "unit": "%",
+                                  "change_1d_pct": None, "change_5d_pct": None,
+                                  "as_of": latest.period_date.isoformat(), "released_at": iso(latest.released_at)})
                 continue
             items.append({"code": code, "label": label, "value": rows[0].value, "unit": "%",
                           "change_1d_bp": (rows[0].value - rows[1].value) * 100,

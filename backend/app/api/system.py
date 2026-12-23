@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
@@ -15,7 +16,7 @@ from ..data.ingest import current_source, quality_report
 from ..models import MarketPrice, PipelineRun, Prediction, PredictionEval, PriceAlert, User
 from ..pipeline import daily as pipeline
 from ..schemas import iso
-from ..security import require_admin
+from ..security import require_admin, user_id_from_token
 from ..services.broadcaster import broadcaster
 from ..services.ticker import ticker
 
@@ -33,7 +34,8 @@ def status(db: Session = Depends(get_db)) -> dict:
     return {
         "pipeline": pipeline.STATE,
         "data_source": current_source(db),
-        "live_mode": s.live_mode,
+        "live_mode": ticker.mode,
+        "alerts_active": ticker.trusted,
         "cache_backend": cache.kind,
         "database": db.get_bind().dialect.name,
         "ws_clients": broadcaster.clients,
@@ -41,7 +43,7 @@ def status(db: Session = Depends(get_db)) -> dict:
             "last_daily_bar": iso(last_bar),
             "last_tick_at": iso(ticker.last_tick_at),
             "tick_age_seconds": tick_age,
-            "tick_stale": tick_age is None or tick_age > max(30, s.poll_seconds * 3 if s.live_mode == "yfinance" else 30),
+            "tick_stale": tick_age is None or tick_age > max(30, s.poll_seconds * 3 if ticker.mode == "yfinance" else 30),
         },
         "quality": quality_report(db),
         "counts": {
@@ -62,26 +64,53 @@ def status(db: Session = Depends(get_db)) -> dict:
 async def run_pipeline(mode: str = Query("daily", pattern="^(daily|retrain)$")) -> dict:
     if pipeline.STATE.get("running"):
         return {"accepted": False, "message": "A pipeline run is already in progress."}
-    if mode == "retrain":
-        asyncio.get_running_loop().run_in_executor(None, pipeline.bootstrap, True)
-    else:
-        live = {k: v for k, v in ticker.prices.items()}
-        asyncio.get_running_loop().run_in_executor(None, pipeline.daily, live)
+    live = dict(ticker.prices)
+
+    def job() -> None:
+        if mode == "retrain":
+            pipeline.bootstrap(True)
+        else:
+            pipeline.daily(live)
+        ticker.load_reference()  # pick up new closes, and a new source if history was replaced
+
+    asyncio.get_running_loop().run_in_executor(None, job)
     return {"accepted": True, "mode": mode}
 
 
 @ws_router.websocket("/ws/spot-ticker")
 async def spot_ticker(ws: WebSocket) -> None:
+    """Public price stream. Send {"type": "auth", "token": "<jwt>"} to also receive your own alerts.
+
+    The token travels in a message, not the URL, so it stays out of access logs.
+    """
     await ws.accept()
-    q = broadcaster.subscribe()
-    try:
-        snap = ticker.snapshot()
-        if snap:
-            await ws.send_json(snap)
+    sub = broadcaster.subscribe()
+
+    async def send() -> None:
         while True:
-            msg = await q.get()
-            await ws.send_text(msg)
+            await ws.send_text(await sub.queue.get())
+
+    async def receive() -> None:
+        while True:
+            try:
+                msg = json.loads(await ws.receive_text())
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "auth":
+                sub.user_id = user_id_from_token(str(msg.get("token") or ""))
+
+    tasks: list[asyncio.Task] = []
+    try:
+        if snap := ticker.snapshot():
+            await ws.send_json(snap)
+        tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            t.result()
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        broadcaster.unsubscribe(q)
+        broadcaster.unsubscribe(sub)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

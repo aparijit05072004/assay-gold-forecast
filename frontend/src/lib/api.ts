@@ -1,4 +1,5 @@
 // Thin typed client for the FastAPI backend.
+import { DEMO, demoApi } from "./demo";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 export const WS_URL =
@@ -25,6 +26,7 @@ function detailMessage(body: unknown, status: number): string {
 }
 
 export async function api<T>(path: string, init: RequestInit & { auth?: boolean } = {}): Promise<T> {
+  if (DEMO) return demoApi<T>(path, init);
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   if (init.auth && typeof window !== "undefined") {
@@ -63,7 +65,9 @@ export type Live = {
   inr_per_10g: Record<"24K" | "22K" | "18K", number>;
   inr_change_pct: Record<"24K" | "22K" | "18K", number>;
   spark: number[];
-  data_source?: string;
+  data_source: string;
+  alerts_active: boolean;
+  assumptions: { import_duty_pct: number; gst_pct: number; local_premium_pct: number };
 };
 
 export type Candle = { time: string; open: number; high: number; low: number; close: number; volume: number };
@@ -95,7 +99,7 @@ export type Forecast = {
   drivers: Driver[];
   driver_summary: string;
   model: {
-    id: string; name: string; version: string; trained_at: string;
+    id: string; name: string; version: string; trained_at: string; weight: number;
     backtest: { mae: number; mape: number; directional_accuracy: number; coverage_p10_p90: number; n: number };
   } | null;
 };
@@ -112,7 +116,7 @@ export type LedgerRow = {
 export type Accuracy = {
   horizons: { horizon_days: number; rolling_30d: Summary; rolling_90d: Summary; all_time: Summary; series: LedgerRow[] }[];
   pending: { horizon_days: number; as_of_date: string; target_date: string; p10: number; p50: number; p90: number; base: number }[];
-  drift: Record<string, { rolling_30d_mape: number | null; threshold: number; n: number; drifted: boolean }>;
+  drift: Record<string, { rolling_30d_mape: number | null; threshold: number | null; n: number; drifted: boolean }>;
   notes: string;
   data_source: string;
 };
@@ -134,7 +138,7 @@ export type Alert = {
 
 export type Metrics = {
   n: number; mae: number; rmse: number; mape: number; directional_accuracy: number;
-  coverage_p10_p90?: number; avg_band_width_pct?: number;
+  coverage_p10_p90?: number; avg_band_width_pct?: number; no_change_mae?: number;
 };
 export type RegistryModel = {
   id: string; model_name: string; version: string; horizon_days: number; is_production: boolean;
@@ -145,7 +149,7 @@ export type RegistryModel = {
 
 export type SystemStatus = {
   pipeline: { stage: string; message: string; progress: number; running: boolean; last_error: string | null };
-  data_source: string; live_mode: string; cache_backend: string; database: string; ws_clients: number;
+  data_source: string; live_mode: string; alerts_active: boolean; cache_backend: string; database: string; ws_clients: number;
   freshness: { last_daily_bar: string | null; last_tick_at: string | null; tick_age_seconds: number | null; tick_stale: boolean };
   quality: Record<string, string | number | boolean>;
   counts: Record<string, number>;

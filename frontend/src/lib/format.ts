@@ -62,7 +62,10 @@ export function sourceLabel(s: string | undefined): string {
   return s;
 }
 
-/** USD/oz -> INR per 10 g at a purity, with duty/GST multipliers. */
-export function toInr10g(usdOz: number, usdInr: number, purity = 0.999, duty = 6, gst = 3, premium = 0): number {
-  return (usdOz / TROY_OZ_G) * 10 * usdInr * (1 + duty / 100) * (1 + premium / 100) * (1 + gst / 100) * purity;
+export type LocalCosts = { import_duty_pct: number; gst_pct: number; local_premium_pct: number };
+
+/** USD/oz -> INR per 10 g of 24K, using the duty, GST and premium the server is configured with. */
+export function toInr10g(usdOz: number, usdInr: number, c: LocalCosts): number {
+  return (usdOz / TROY_OZ_G) * 10 * usdInr * 0.999
+    * (1 + c.import_duty_pct / 100) * (1 + c.local_premium_pct / 100) * (1 + c.gst_pct / 100);
 }

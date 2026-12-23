@@ -13,7 +13,7 @@ log = logging.getLogger("assay.notify")
 def send_email(to: str, subject: str, html: str) -> bool:
     s = get_settings()
     if not s.resend_api_key:
-        log.info("E-mail (not sent, RESEND_API_KEY unset) to %s: %s", to, subject)
+        log.info("E-mail not sent, RESEND_API_KEY unset: %s", subject)
         return False
     try:
         r = httpx.post(

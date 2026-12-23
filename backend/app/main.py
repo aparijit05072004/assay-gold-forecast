@@ -10,7 +10,7 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
@@ -45,7 +45,7 @@ async def _scheduler() -> None:
         await asyncio.sleep((nxt - now).total_seconds())
         log.info("scheduled daily pipeline starting")
         result = await asyncio.to_thread(pipeline.daily, dict(ticker.prices))
-        ticker.load_reference()
+        await asyncio.to_thread(ticker.load_reference)
         log.info("scheduled daily pipeline finished: %s", {k: result.get(k) for k in ("evaluated", "retrained")})
 
 
@@ -91,5 +91,8 @@ def root() -> dict:
 
 
 @app.get("/healthz", include_in_schema=False)
-def healthz() -> dict:
-    return {"ok": True, "pipeline": pipeline.STATE.get("stage")}
+def healthz(response: Response) -> dict:
+    """503 when the last pipeline run failed, so container health checks notice."""
+    ok = pipeline.STATE.get("stage") != "error"
+    response.status_code = 200 if ok else 503
+    return {"ok": ok, "pipeline": pipeline.STATE.get("stage")}

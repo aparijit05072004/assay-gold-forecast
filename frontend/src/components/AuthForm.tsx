@@ -4,14 +4,26 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { api, ApiError, User } from "@/lib/api";
+import { DEMO } from "@/lib/demo";
 import { useAuth } from "./Providers";
 import { Mark } from "./Shell";
+
+/** Only follow ?next= to a page on this site, so a crafted link can't send people elsewhere. */
+function safeNext(raw: string | null): string {
+  if (!raw || typeof window === "undefined") return "/alerts";
+  try {
+    const u = new URL(raw, window.location.origin);
+    return u.origin === window.location.origin && raw.startsWith("/") ? u.pathname + u.search + u.hash : "/alerts";
+  } catch {
+    return "/alerts";
+  }
+}
 
 export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const { signIn } = useAuth();
   const router = useRouter();
   const params = useSearchParams();
-  const next = params.get("next") || "/alerts";
+  const next = safeNext(params.get("next"));
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -35,6 +47,17 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (DEMO) {
+    return (
+      <div className="panel mx-auto max-w-[480px]" style={{ padding: 32 }}>
+        <Mark size={34} />
+        <h1 className="h-page mt-5" style={{ fontSize: 34 }}>No account needed</h1>
+        <p className="muted mt-3 text-[14.5px]">The demo has no server, so there is nothing to sign in to. Alerts work without an account and stay in this browser.</p>
+        <Link href="/alerts" className="btn btn-primary mt-6">Try price alerts</Link>
+      </div>
+    );
   }
 
   return (

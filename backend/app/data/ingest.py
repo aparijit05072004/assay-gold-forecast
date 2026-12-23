@@ -3,17 +3,26 @@ from __future__ import annotations
 
 import logging
 import zlib
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import MacroIndicator, MarketPrice, PipelineRun, utcnow
+from ..market_clock import last_settled_session
+from ..models import (
+    MacroIndicator,
+    MarketPrice,
+    ModelRegistry,
+    PipelineRun,
+    Prediction,
+    PredictionEval,
+    utcnow,
+)
 from . import sources, synthetic
 
 log = logging.getLogger("assay.ingest")
@@ -86,6 +95,45 @@ def current_source(db: Session) -> str:
     return (run.detail_json or {}).get("source", "unknown") if run else "none"
 
 
+def cpi_yoy(index_by_month: dict[date, float]) -> dict[date, float]:
+    """Year-over-year change matched on the calendar month.
+
+    Months are sometimes never published, so counting twelve rows back would
+    silently compare against the wrong month.
+    """
+    out = {}
+    for d, v in index_by_month.items():
+        prior = index_by_month.get(d.replace(year=d.year - 1))
+        if prior:
+            out[d] = (v / prior - 1) * 100
+    return out
+
+
+def settled(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop daily bars whose session is still trading; their "close" is only the latest price."""
+    return df[df.index.date <= last_settled_session()]
+
+
+def upgrade_to_real(db: Session) -> bool:
+    """Leave the synthetic fallback once real data is reachable.
+
+    Synthetic prices, models and forecasts are deleted because they cannot be
+    mixed with real ones. Accounts and alerts are kept.
+    """
+    if get_settings().data_source not in ("auto", "yfinance") or current_source(db) != "synthetic":
+        return False
+    try:
+        sources.yahoo_history(sources.YAHOO_TICKERS["XAUUSD"], "5d", attempts=1)
+    except Exception as exc:  # noqa: BLE001
+        log.info("real data still unavailable, staying on the synthetic market: %s", exc)
+        return False
+    log.warning("Real data is reachable: replacing the synthetic market, its models and its forecasts.")
+    for model in (PredictionEval, Prediction, ModelRegistry, MarketPrice, MacroIndicator):
+        db.execute(delete(model))
+    db.commit()
+    return True
+
+
 def has_history(db: Session) -> bool:
     n = db.scalar(
         select(func.count()).select_from(MarketPrice).where(
@@ -131,7 +179,7 @@ def backfill(db: Session, source: str | None = None) -> dict:
 
 def _backfill_yahoo(db: Session, years: int) -> dict:
     counts: dict[str, int] = {}
-    gold = sources.yahoo_history(sources.YAHOO_TICKERS["XAUUSD"], f"{years}y")
+    gold = settled(sources.yahoo_history(sources.YAHOO_TICKERS["XAUUSD"], f"{years}y"))
     counts["XAUUSD"] = upsert_bars(db, "XAUUSD", "1d", gold)
     try:
         counts["XAUUSD_1h"] = upsert_bars(
@@ -141,11 +189,12 @@ def _backfill_yahoo(db: Session, years: int) -> dict:
         log.warning("hourly gold unavailable: %s", exc)
     for sym in MARKET_SYMBOLS[1:]:
         try:
-            counts[sym] = upsert_bars(db, sym, "1d", sources.yahoo_history(sources.YAHOO_TICKERS[sym], f"{years}y"))
+            counts[sym] = upsert_bars(
+                db, sym, "1d", settled(sources.yahoo_history(sources.YAHOO_TICKERS[sym], f"{years}y")))
         except Exception as exc:  # noqa: BLE001
             log.warning("skipping %s: %s", sym, exc)
     try:
-        tnx = sources.yahoo_history(sources.YAHOO_MACRO["US10Y"], f"{years}y")
+        tnx = settled(sources.yahoo_history(sources.YAHOO_MACRO["US10Y"], f"{years}y"))
         counts["US10Y"] = upsert_macro(db, "US10Y", tnx[["close"]].rename(columns={"close": "value"}))
     except Exception as exc:  # noqa: BLE001
         log.warning("skipping US10Y: %s", exc)
@@ -161,7 +210,7 @@ def _backfill_yahoo(db: Session, years: int) -> dict:
 
 
 def _backfill_synthetic(db: Session, years: int) -> dict:
-    frames = synthetic.generate(years=years, end=_last_business_day())
+    frames = synthetic.generate(years=years, end=last_settled_session())
     counts: dict[str, int] = {}
     for sym in MARKET_SYMBOLS:
         counts[sym] = upsert_bars(db, sym, "1d", frames[sym])
@@ -172,13 +221,6 @@ def _backfill_synthetic(db: Session, years: int) -> dict:
     return {"rows": counts}
 
 
-def _last_business_day(today: date | None = None) -> date:
-    d = today or datetime.now(timezone.utc).date()
-    while d.weekday() >= 5:
-        d -= timedelta(days=1)
-    return d
-
-
 # --------------------------------------------------------------------------- incremental
 def incremental(db: Session, live_close: dict[str, float] | None = None) -> dict:
     """Load bars that closed since the last run. Safe to call repeatedly (upserts)."""
@@ -187,11 +229,12 @@ def incremental(db: Session, live_close: dict[str, float] | None = None) -> dict
         counts = {}
         for sym in MARKET_SYMBOLS:
             try:
-                counts[sym] = upsert_bars(db, sym, "1d", sources.yahoo_history(sources.YAHOO_TICKERS[sym], "1mo"))
+                counts[sym] = upsert_bars(
+                    db, sym, "1d", settled(sources.yahoo_history(sources.YAHOO_TICKERS[sym], "1mo")))
             except Exception as exc:  # noqa: BLE001
                 log.warning("incremental %s failed: %s", sym, exc)
         try:
-            tnx = sources.yahoo_history(sources.YAHOO_MACRO["US10Y"], "1mo")
+            tnx = settled(sources.yahoo_history(sources.YAHOO_MACRO["US10Y"], "1mo"))
             counts["US10Y"] = upsert_macro(db, "US10Y", tnx[["close"]].rename(columns={"close": "value"}))
         except Exception as exc:  # noqa: BLE001
             log.warning("incremental US10Y failed: %s", exc)
@@ -206,8 +249,8 @@ def incremental(db: Session, live_close: dict[str, float] | None = None) -> dict
 
 
 def _extend_synthetic(db: Session, live_close: dict[str, float]) -> dict:
-    """Continue the synthetic random walk up to the last business day."""
-    target = _last_business_day()
+    """Continue the synthetic random walk up to the last settled session."""
+    target = last_settled_session()
     counts: dict[str, int] = {}
     for sym in MARKET_SYMBOLS:
         last = db.scalars(

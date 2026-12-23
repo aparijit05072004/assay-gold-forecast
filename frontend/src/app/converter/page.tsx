@@ -46,11 +46,20 @@ export default function ConverterPage() {
   const [premium, setPremium] = useState(0);
   const [making, setMaking] = useState(0);
   const [followLive, setFollowLive] = useState(true);
+  const costs = live?.assumptions;
+
+  useEffect(() => { // start from the server's configured rates, once
+    if (!costs) return;
+    setDuty(costs.import_duty_pct);
+    setGst(costs.gst_pct);
+    setPremium(costs.local_premium_pct);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [costs === undefined]);
 
   useEffect(() => {
     if (live && followLive) {
-      setUsdOz(live.xauusd);
-      setFx(live.usdinr);
+      setUsdOz(Math.round(live.xauusd * 100) / 100);
+      setFx(Math.round(live.usdinr * 1e4) / 1e4);
     }
   }, [live, followLive]);
 
@@ -115,7 +124,7 @@ export default function ConverterPage() {
             <NumField id="prem" label="Dealer premium" value={premium} onChange={setPremium} suffix="%" />
             <NumField id="making" label="Making charges" value={making} onChange={setMaking} suffix="%" />
           </div>
-          <p className="muted text-[12.5px]">Defaults: 6% customs duty on gold and 3% GST. Jewellers add making charges (often 8–25%) before GST.</p>
+          <p className="muted text-[12.5px]">{costs && <>Defaults: {num(costs.import_duty_pct, 1)}% customs duty on gold and {num(costs.gst_pct, 1)}% GST. </>}Jewellers add making charges (often 8–25%) before GST.</p>
         </section>
 
         <section className="panel">

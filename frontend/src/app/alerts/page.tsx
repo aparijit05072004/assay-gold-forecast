@@ -6,6 +6,7 @@ import { BellRing, RotateCcw, Trash2 } from "lucide-react";
 import { useAuth, useLive, useToast } from "@/components/Providers";
 import { ErrorNote, PageHead, Skeleton } from "@/components/ui";
 import { api, Alert, ApiError } from "@/lib/api";
+import { DEMO } from "@/lib/demo";
 import { useApi } from "@/lib/hooks";
 import { dateShort, inr, timeAgo, usd } from "@/lib/format";
 
@@ -71,9 +72,11 @@ export default function AlertsPage() {
   }
 
   async function remove(a: Alert) {
-    await api(`/alerts/${a.id}`, { method: "DELETE", auth: true });
-    push({ title: "Alert deleted" });
-    list.reload();
+    try {
+      await api(`/alerts/${a.id}`, { method: "DELETE", auth: true });
+      push({ title: "Alert deleted" });
+      list.reload();
+    } catch (err) { push({ title: "Couldn't delete alert", body: (err as ApiError).message, tone: "down" }); }
   }
   async function rearm(a: Alert) {
     try {
@@ -89,7 +92,10 @@ export default function AlertsPage() {
 
   return (
     <>
-      <PageHead title="Price alerts" lede="Alerts are checked on every tick. When one fires you'll see it here and as a notification in any open Assay tab; with e-mail configured on the server, it is also sent to your inbox." />
+      <PageHead title="Price alerts" lede={DEMO ? "Alerts are checked on every simulated tick while this page is open, and saved only in this browser." : "Alerts are checked on every tick. When one fires you'll see it here and as a notification in any open Assay tab; with e-mail configured on the server, it is also sent to your inbox."} />
+      {live && !live.alerts_active && (
+        <div className="mb-6"><ErrorNote message="Alerts are paused. The live feed is simulated while the price history is real, so a simulated move can't set one off. Set LIVE_MODE=auto on the server to use real quotes." /></div>
+      )}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <form className="panel grid content-start gap-4" onSubmit={create}>
           <h2 className="h-section">New alert</h2>

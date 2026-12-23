@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import MarketPanel from "@/components/MarketPanel";
-import { Drivers, MoreLink, TermStructure, leanSentence } from "@/components/forecast-parts";
-import { Disclaimer, ErrorNote, PageHead, Skeleton, Stat, useUnit } from "@/components/ui";
+import { Drivers, MoreLink, TermStructure, driverNote, leanSentence } from "@/components/forecast-parts";
+import { Disclaimer, ErrorNote, PageHead, RupeeNote, Skeleton, Stat, useUnit } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import type { LatestForecasts, RegistryModel } from "@/lib/api";
 import { dateLong, num, pct, signClass, sourceLabel, timeAgo } from "@/lib/format";
@@ -75,7 +75,7 @@ export default function ForecastPage() {
                 <Stat label="Band width" value={`${num(f.band_width_pct, 1)}%`} sub="of today's price" />
                 <Stat label="Lean" value={f.bias[0].toUpperCase() + f.bias.slice(1)} tone={f.bias === "bullish" ? "up" : f.bias === "bearish" ? "down" : "muted"} />
               </div>
-              <p className="muted text-[14px]">{leanSentence(f)}. {f.driver_summary}</p>
+              <p className="muted text-[14px]">{leanSentence(f)}.{f.model?.weight ? ` ${f.driver_summary}` : ""}</p>
               <p className="muted mt-auto text-[12.5px]">Generated {timeAgo(f.generated_at)} from the {dateLong(f.as_of_date)} close. {sourceLabel(fc.data?.data_source)}.</p>
             </>
           ) : <div className="grid gap-4"><Skeleton h={60} /><Skeleton h={120} /><Skeleton h={60} /></div>}
@@ -84,15 +84,14 @@ export default function ForecastPage() {
 
       <section className="panel mt-6">
         <h2 className="h-section mb-4">All horizons</h2>
-        {fc.data ? <TermStructure forecasts={fc.data.forecasts} selected={h} onSelect={setH} /> : <Skeleton h={150} />}
+        {fc.data ? <><TermStructure forecasts={fc.data.forecasts} selected={h} onSelect={setH} /><RupeeNote /></> : <Skeleton h={150} />}
       </section>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <section className="panel">
-          <h2 className="h-section">Drivers behind the {h}-day median</h2>
+          <h2 className="h-section">{f?.model?.weight === 0 ? "What the model sees" : `Drivers behind the ${h}-day median`}</h2>
           <p className="muted mb-5 mt-1 text-[14px]">
-            SHAP values from the median quantile model, grouped into families. Each bar is that family&apos;s push on the forecast
-            relative to the model&apos;s average prediction. Chips show the individual features inside it.
+            {f && driverNote(f)} Features are grouped into families; chips show the individual ones inside each.
           </p>
           {f ? <Drivers drivers={f.drivers} max={8} showFeatures /> : <Skeleton h={300} />}
         </section>
@@ -112,8 +111,8 @@ export default function ForecastPage() {
               <h3 className="display mt-7 text-[18px]">Walk-forward backtest</h3>
               <p className="muted mb-3 mt-1 text-[13.5px]">
                 {model.metrics.ensemble.n} out-of-sample forecasts from {model.metrics.oos_start} to {model.metrics.oos_end},
-                refit every {Math.round(model.metrics.ensemble.n / Math.max(1, model.metrics.folds))} sessions on an expanding window with a purge gap.
-                Errors are in US$ per ounce.
+                refit regularly on an expanding window with a purge gap ({model.metrics.folds} refits, including earlier calibration rows).
+                Errors are in US$ per ounce.{model.metrics.ensemble.no_change_mae != null && ` Assuming no price change at all would miss by $${num(model.metrics.ensemble.no_change_mae, 1)} on average.`}
               </p>
               <MetricsTable m={model.metrics} />
               <p className="muted mt-4 text-[13px]">

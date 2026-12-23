@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..cache import cache
@@ -31,6 +31,9 @@ from ..models import ModelRegistry, PipelineRun, Prediction, PredictionEval, utc
 log = logging.getLogger("assay.pipeline")
 MODEL_NAME = "lgbm-quantile-cqr-ensemble"
 BACKFILL_LEDGER_ROWS = 160
+DRIFT_MIN_ROWS = 10
+RETRAIN_COOLDOWN_DAYS = 7  # a fresh model needs time before drift says anything about it
+MAX_MODEL_AGE_DAYS = 30
 
 _lock = threading.Lock()
 STATE: dict = {"stage": "idle", "message": "", "progress": 0.0, "running": False, "last_error": None}
@@ -42,6 +45,13 @@ def _set(stage: str, message: str, progress: float) -> None:
 
 
 # --------------------------------------------------------------------------- helpers
+def _close_open_runs(status: str, reason: str) -> None:
+    """Only one pipeline runs at a time, so any row still "running" belongs to a dead one."""
+    with session_scope() as db:
+        db.execute(update(PipelineRun).where(PipelineRun.status == "running")
+                   .values(status=status, finished_at=utcnow(), detail_json={"reason": reason[:300]}))
+
+
 def _next_session(d: date) -> date:
     while d.weekday() >= 5:
         d += timedelta(days=1)
@@ -64,7 +74,7 @@ def run_training(db: Session, reason: str = "scheduled") -> dict:
     summary = {}
     for i, h in enumerate(s.horizons):
         _set("training", f"Walk-forward backtest for the {h}-day horizon", 0.2 + 0.6 * i / len(s.horizons))
-        wf = eng.walk_forward(df, h, s.backtest_days, s.backtest_step)
+        wf = eng.walk_forward(df, h, s.backtest_days, s.backtest_step, s.calibration_days)
         _set("training", f"Fitting production quantile models ({h}-day)", 0.2 + 0.6 * (i + 0.7) / len(s.horizons))
         hm, out_dir = eng.train_production(df, h, wf, version)
         metrics = {
@@ -132,15 +142,16 @@ def run_inference(db: Session) -> dict:
     for h, reg in regs.items():
         hm = eng.load_horizon_model(reg.artifact_uri, h)
         pred = hm.predict(X_row)
-        drivers = eng.explain(pred["contrib"], hm.feature_names, X_row)
+        # The served median blends the model with a baseline, so only the model's share counts.
+        # With no share, keep the raw view; the site labels it as not used in the forecast.
+        drivers = eng.explain(pred["contrib"] * (hm.weight_model or 1.0), hm.feature_names, X_row)
         target = _next_session(last_date.date() + timedelta(days=h))
         row = db.scalars(select(Prediction).where(
             Prediction.horizon_days == h, Prediction.as_of_date == last_date.date())).first()
-        if row is None:
-            row = Prediction(horizon_days=h, as_of_date=last_date.date())
-            db.add(row)
-        elif row.evaluation is not None:
+        if row is not None:  # issued forecasts are never rewritten; a new model starts at the next close
             continue
+        row = Prediction(horizon_days=h, as_of_date=last_date.date())
+        db.add(row)
         row.model_id, row.generated_at, row.target_date = reg.id, utcnow(), target
         row.base_price = base
         row.p10_price = base * float(np.exp(pred["lr_p10"]))
@@ -177,16 +188,20 @@ def evaluate_matured(db: Session) -> int:
 
 
 def drift_check(db: Session) -> dict:
+    """Compare recent error with what the production model showed in its own backtest."""
     s = get_settings()
-    cutoff = date.today() - timedelta(days=30)
+    cutoff = utcnow().date() - timedelta(days=30)
+    regs = production_models(db)
     report = {}
     for h in s.horizons:
         rows = db.execute(select(PredictionEval.pct_error).join(Prediction).where(
             Prediction.horizon_days == h, Prediction.target_date >= cutoff)).scalars().all()
         mape = float(np.mean(np.abs(rows))) if rows else None
-        threshold = s.drift_mape_threshold * max(1.0, (h / 7) ** 0.5)
-        report[h] = {"rolling_30d_mape": mape, "threshold": round(threshold, 2), "n": len(rows),
-                     "drifted": bool(mape is not None and mape > threshold)}
+        expected = regs[h].metrics_json["ensemble"]["mape"] if h in regs else None
+        threshold = round(expected * s.drift_ratio, 2) if expected else None
+        enough = mape is not None and threshold is not None and len(rows) >= DRIFT_MIN_ROWS
+        report[h] = {"rolling_30d_mape": mape, "threshold": threshold, "n": len(rows),
+                     "drifted": bool(enough and mape > threshold)}
     return report
 
 
@@ -197,7 +212,9 @@ def bootstrap(force_train: bool = False) -> None:
         return
     STATE.update(running=True, last_error=None)
     try:
+        _close_open_runs("interrupted", "the process stopped before this run finished")
         with session_scope() as db:
+            ingest.upgrade_to_real(db)
             if not ingest.has_history(db):
                 _set("ingest", "Backfilling market and macro history", 0.05)
                 ingest.backfill(db)
@@ -215,6 +232,7 @@ def bootstrap(force_train: bool = False) -> None:
     except Exception as exc:  # noqa: BLE001
         log.exception("bootstrap failed")
         STATE.update(stage="error", message=str(exc), last_error=str(exc))
+        _close_open_runs("failed", str(exc))
     finally:
         STATE["running"] = False
         _lock.release()
@@ -237,10 +255,10 @@ def daily(live_close: dict[str, float] | None = None) -> dict:
             result["evaluated"] = evaluate_matured(db)
             drift = drift_check(db)
             result["drift"] = drift
-            stale = any(
-                (date.today() - (r.train_end or date.min)).days > 30 for r in production_models(db).values()
-            )
-            if any(v["drifted"] for v in drift.values()) or stale or not production_models(db):
+            ages = [(utcnow().date() - (r.train_end or date.min)).days for r in production_models(db).values()]
+            stale = any(a > MAX_MODEL_AGE_DAYS for a in ages)
+            drifted = any(v["drifted"] for v in drift.values()) and min(ages, default=0) >= RETRAIN_COOLDOWN_DAYS
+            if drifted or stale or not ages:
                 _set("training", "Drift or staleness detected — retraining", 0.4)
                 result["retrained"] = run_training(db, reason="drift" if not stale else "staleness")["version"]
             _set("inference", "Refreshing features and forecasts", 0.9)
@@ -252,6 +270,7 @@ def daily(live_close: dict[str, float] | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         log.exception("daily pipeline failed")
         STATE.update(stage="error", message=str(exc), last_error=str(exc))
+        _close_open_runs("failed", str(exc))
         result["error"] = str(exc)
     finally:
         STATE["running"] = False

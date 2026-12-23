@@ -7,6 +7,7 @@ Usage (from backend/ with the virtualenv active):
     python cli.py infer                # generate latest forecasts
     python cli.py daily                # full daily pipeline
     python cli.py bootstrap            # first-run path (backfill -> train -> infer)
+    python cli.py export-demo --out DIR  # JSON snapshot for the static demo site
     python cli.py reset                # delete the local SQLite DB and model artifacts
 """
 from __future__ import annotations
@@ -15,14 +16,16 @@ import argparse
 import json
 import logging
 import shutil
+from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Assay data & ML pipeline")
-    ap.add_argument("command", choices=["init", "backfill", "train", "infer", "daily", "bootstrap", "reset"])
+    ap.add_argument("command", choices=["init", "backfill", "train", "infer", "daily", "bootstrap", "export-demo", "reset"])
     ap.add_argument("--source", default=None, help="auto | yfinance | synthetic")
+    ap.add_argument("--out", type=Path, default=Path("../frontend/public/demo"), help="export-demo target folder")
     args = ap.parse_args()
 
     if args.command == "reset":
@@ -38,6 +41,11 @@ def main() -> None:
     init_db()
     if args.command == "init":
         print("Tables ready.")
+        return
+    if args.command == "export-demo":
+        from app.demo_export import export
+
+        print("Wrote", ", ".join(export(args.out)))
         return
     from app.data import ingest
     from app.pipeline import daily

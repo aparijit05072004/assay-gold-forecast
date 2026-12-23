@@ -5,7 +5,7 @@ import json
 import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any
 
 from .config import get_settings
@@ -14,8 +14,11 @@ log = logging.getLogger("assay.cache")
 
 
 class _MemoryBackend:
+    MAX_ENTRIES = 256       # least recently used entries go first
+    MAX_CLIENTS = 10_000    # rate-limit keys kept before idle ones are swept
+
     def __init__(self) -> None:
-        self._data: dict[str, tuple[float, str]] = {}
+        self._data: OrderedDict[str, tuple[float, str]] = OrderedDict()
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
@@ -28,11 +31,15 @@ class _MemoryBackend:
             if exp and exp < time.time():
                 self._data.pop(key, None)
                 return None
+            self._data.move_to_end(key)
             return val
 
     def set(self, key: str, value: str, ttl: int | None) -> None:
         with self._lock:
             self._data[key] = (time.time() + ttl if ttl else 0, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.MAX_ENTRIES:
+                self._data.popitem(last=False)
 
     def delete_prefix(self, prefix: str) -> int:
         with self._lock:
@@ -44,6 +51,8 @@ class _MemoryBackend:
     def sliding_window(self, key: str, limit: int, window: int) -> bool:
         now = time.time()
         with self._lock:
+            if len(self._hits) > self.MAX_CLIENTS:
+                self._hits = {k: q for k, q in self._hits.items() if q and q[-1] > now - 3600}
             q = self._hits.setdefault(key, deque())
             while q and q[0] <= now - window:
                 q.popleft()
